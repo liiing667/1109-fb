@@ -1,0 +1,8 @@
+-r docs.in
+-r tests.in
+-r typing.in
+-r examples.in
+pip-compile-multi
+tox
+pre-commit
+build
