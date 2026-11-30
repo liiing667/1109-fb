@@ -1,0 +1,46 @@
+module Alba
+  # Representing association
+  class Association
+    # Class methods
+    self.@const_cache: Hash[Symbol | String, Class]
+
+    @modifier: untyped
+    @resource: untyped
+    @source: Proc?
+    @with_traits: Symbol | Array[Symbol] | nil
+    @params: generic_hash
+
+    def self.const_cache: () -> Hash[Symbol | String, Class]
+
+    # Instance variables and methods
+    attr_reader name: Symbol | String
+
+    def initialize: (
+      name: Symbol | String,
+      ?modifier: Proc?,
+      ?resource: (Class | Proc | String | Symbol)?,
+      ?source: Proc?,
+      ?with_traits: (Symbol | Array[Symbol])?,
+      ?params: generic_hash,
+      ?nesting: String?,
+      ?key_transformation: Alba::transform_type,
+      ?helper: Module?
+    ) ?{ () [self: singleton(Resource)] -> void } -> void
+
+    def key_transformation=: (Symbol | String type) -> void
+
+    def to_h: (
+      untyped target,
+      ?within: within,
+      ?params: generic_hash
+    ) -> (generic_hash | Array[generic_hash] | nil)
+
+    private
+
+    def object_from: (untyped target, generic_hash params) -> untyped
+    def constantize: (Class | Symbol | String resource) -> Class
+    def resource_from: (String? nesting, Alba::transform_type key_transformation, (^() [self: singleton(::Alba::Resource)] -> void)? block, Module? helper) -> Alba::resource_class
+    def to_h_with_each_resource: (Enumerable[untyped] object, within within, generic_hash params) -> Array[generic_hash]
+    def to_h_with_constantize_resource: (untyped object, within within, generic_hash params) -> generic_hash
+  end
+end
