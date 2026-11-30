@@ -1,0 +1,22 @@
+name: rspec
+on:
+  push:
+  pull_request:
+jobs:
+  rspec:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        ruby:
+        - '3.2' # minimum supported Ruby
+        - '3.3'
+        - '3.4'
+        - 'mise.toml' # the pinned dev Ruby (currently 4.0.7)
+      fail-fast: false
+    steps:
+    - uses: actions/checkout@v4
+    - uses: ruby/setup-ruby@v1
+      with:
+        ruby-version: "${{ matrix.ruby }}"
+        bundler-cache: true
+    - run: bundle exec rspec --format documentation
