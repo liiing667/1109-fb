@@ -1,0 +1,27 @@
+sqlite3:
+  adapter: sqlite3
+  database: ":memory:"
+pg:
+  adapter: postgresql
+  database: ancestry_test
+  username: ancestry
+  password: ancestry
+  min_messages: WARNING
+mysql:
+  adapter: mysql
+  host: localhost
+  database: ancestry_test
+  username: ancestry
+  password: ancestry
+mysql2:
+  adapter: mysql2
+  host: localhost
+  database: ancestry_test
+  username: ancestry
+  password: ancestry
+trilogy:
+  adapter: trilogy
+  host: localhost
+  database: ancestry_test
+  username: ancestry
+  password: ancestry

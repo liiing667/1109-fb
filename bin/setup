@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+
+bundle install
+echo
+
+echo "Setting up the postgres database for specs..."
+DB=pg rake db:create
+echo "Setting up the mysql database for specs..."
+DB=mysql rake db:create
