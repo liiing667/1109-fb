@@ -3,6 +3,25 @@
 Release History
 ---------------
 
+unreleased
+++++++++++
+
+- Add read support for tracked changes (revisions): ``Paragraph.final_text``,
+  ``Paragraph.original_text`` and ``Paragraph.revision_text`` reconcile the accepted,
+  pre-revision and historical-fragment views of a paragraph, correctly resolving
+  inserted (``w:ins``), deleted (``w:del``) and moved (``w:moveFrom``/``w:moveTo``)
+  content including text stored in ``w:delText``
+- Add ``Paragraph.revisions`` and the ``Revision``/``Revisions``/``RevisionRecord``
+  proxy types exposing revision kind, author, date, id and shaded text, with
+  in-place accept/reject helpers
+- Add table row (``Row.revision``/``is_inserted``/``is_deleted``) and changed-column
+  (``Table.column_revision``) revision access using the same editing convention
+- Add ``Document.revision_engine`` producing non-destructive in-memory
+  accepted/rejected working copies (``accepted_copy()``/``rejected_copy()``) that
+  never strip the source document's revision marks, plus lazy node-scoped traversal
+  for large documents
+
+
 1.2.0 (2025-06-16)
 ++++++++++++++++++
 

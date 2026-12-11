@@ -21,6 +21,13 @@ The main Document and related objects.
    :exclude-members: styles_part
 
 
+|RevisionEngine| objects
+------------------------
+
+.. autoclass:: docx.revisions.RevisionEngine()
+   :members:
+
+
 |CoreProperties| objects
 -------------------------
 

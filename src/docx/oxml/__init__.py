@@ -27,6 +27,19 @@ from docx.oxml.shape import (
 from docx.oxml.shared import CT_DecimalNumber, CT_OnOff, CT_String
 from docx.oxml.text.hyperlink import CT_Hyperlink
 from docx.oxml.text.pagebreak import CT_LastRenderedPageBreak
+from docx.oxml.text.revision import (
+    CT_Del,
+    CT_DelText,
+    CT_Ins,
+    CT_MoveFrom,
+    CT_MoveTo,
+    CT_PPrChange,
+    CT_RPrChange,
+    CT_TblGridChange,
+    CT_TblPrChange,
+    CT_TcPrChange,
+    CT_TrPrChange,
+)
 from docx.oxml.text.run import (
     CT_R,
     CT_Br,
@@ -76,6 +89,21 @@ register_element_cls("w:noBreakHyphen", CT_NoBreakHyphen)
 register_element_cls("w:ptab", CT_PTab)
 register_element_cls("w:r", CT_R)
 register_element_cls("w:t", CT_Text)
+
+# ---------------------------------------------------------------------------
+# tracked-changes (revision) related elements
+
+register_element_cls("w:ins", CT_Ins)
+register_element_cls("w:del", CT_Del)
+register_element_cls("w:moveFrom", CT_MoveFrom)
+register_element_cls("w:moveTo", CT_MoveTo)
+register_element_cls("w:delText", CT_DelText)
+register_element_cls("w:pPrChange", CT_PPrChange)
+register_element_cls("w:rPrChange", CT_RPrChange)
+register_element_cls("w:tblPrChange", CT_TblPrChange)
+register_element_cls("w:trPrChange", CT_TrPrChange)
+register_element_cls("w:tcPrChange", CT_TcPrChange)
+register_element_cls("w:tblGridChange", CT_TblGridChange)
 
 # ---------------------------------------------------------------------------
 # header/footer-related mappings

@@ -10,6 +10,7 @@ from typing import IO, TYPE_CHECKING, Iterator, List, Sequence
 from docx.blkcntnr import BlockItemContainer
 from docx.enum.section import WD_SECTION
 from docx.enum.text import WD_BREAK
+from docx.revisions import RevisionEngine
 from docx.section import Section, Sections
 from docx.shared import ElementProxy, Emu, Inches, Length
 from docx.text.run import Run
@@ -180,6 +181,26 @@ class Document(ElementProxy):
     def iter_inner_content(self) -> Iterator[Paragraph | Table]:
         """Generate each `Paragraph` or `Table` in this document in document order."""
         return self._body.iter_inner_content()
+
+    def iter_revised_paragraphs(self) -> Iterator[Paragraph]:
+        """Generate each paragraph that contains outstanding tracked changes.
+
+        This is a lazy, read-only traversal: it never mutates the document and only
+        visits a paragraph when the caller asks for it, which keeps memory and
+        processing bounded to the active window rather than the whole (possibly large)
+        file.
+        """
+        return self.revision_engine.iter_revised_paragraphs()
+
+    @property
+    def revision_engine(self) -> RevisionEngine:
+        """The :class:`~docx.revisions.RevisionEngine` for this document.
+
+        The engine produces non-destructive accepted/rejected *working copies* and
+        answers questions about outstanding revisions. Opening a document never strips
+        its revision marks; working copies are built from an in-memory deep copy.
+        """
+        return RevisionEngine(self)
 
     @property
     def paragraphs(self) -> List[Paragraph]:

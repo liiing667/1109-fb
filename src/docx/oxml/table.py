@@ -98,6 +98,32 @@ class CT_Row(BaseOxmlElement):
         raise ValueError(f"no `tc` element at grid_offset={grid_offset}")
 
     @property
+    def row_revision(self) -> BaseOxmlElement | None:
+        """The `w:ins`/`w:del` record in this row's `w:trPr`, or |None|.
+
+        A row inserted or deleted while change-tracking is on is marked with one of
+        these elements (carrying author/date/id) rather than being physically added or
+        removed, so the change stays auditable.
+        """
+        trPr = self.trPr
+        if trPr is None:
+            return None
+        ins = trPr.find(qn("w:ins"))
+        return ins if ins is not None else trPr.find(qn("w:del"))
+
+    @property
+    def is_inserted_row(self) -> bool:
+        """|True| when this row is shaded by a row-insertion revision."""
+        trPr = self.trPr
+        return trPr is not None and trPr.find(qn("w:ins")) is not None
+
+    @property
+    def is_deleted_row(self) -> bool:
+        """|True| when this row is shaded by a row-deletion revision."""
+        trPr = self.trPr
+        return trPr is not None and trPr.find(qn("w:del")) is not None
+
+    @property
     def tr_idx(self) -> int:
         """Index of this `w:tr` element within its parent `w:tbl` element."""
         tbl = cast(CT_Tbl, self.getparent())
@@ -266,6 +292,17 @@ class CT_TblGrid(BaseOxmlElement):
     gridCol_lst: list[CT_TblGridCol]
 
     gridCol = ZeroOrMore("w:gridCol", successors=("w:tblGridChange",))
+
+    @property
+    def grid_change(self) -> BaseOxmlElement | None:
+        """The `w:tblGridChange` record for changed columns, or |None|.
+
+        When a column is added, removed or resized while change-tracking is on, Word
+        records the *previous* grid inside this element (with author/date/id) while
+        leaving the current `w:gridCol` elements in place, so the change remains
+        reviewable using the same editing convention as other revisions.
+        """
+        return self.find(qn("w:tblGridChange"))
 
 
 class CT_TblGridCol(BaseOxmlElement):

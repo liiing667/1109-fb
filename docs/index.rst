@@ -76,6 +76,7 @@ User Guide
    user/documents
    user/tables
    user/text
+   user/tracked-changes
    user/sections
    user/hdrftr
    user/api-concepts

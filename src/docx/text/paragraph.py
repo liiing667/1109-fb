@@ -11,6 +11,7 @@ from docx.styles.style import ParagraphStyle
 from docx.text.hyperlink import Hyperlink
 from docx.text.pagebreak import RenderedPageBreak
 from docx.text.parfmt import ParagraphFormat
+from docx.text.revision import Revisions
 from docx.text.run import Run
 
 if TYPE_CHECKING:
@@ -120,6 +121,63 @@ class Paragraph(StoryChild):
         more than one is rare or contrived cases.
         """
         return [RenderedPageBreak(lrpb, self) for lrpb in self._p.lastRenderedPageBreaks]
+
+    @property
+    def revisions(self) -> Revisions:
+        """The outstanding tracked changes shading run content in this paragraph.
+
+        Returns an ordered :class:`~docx.text.revision.Revisions` collection. Each
+        :class:`~docx.text.revision.Revision` exposes its type, author, date, and the
+        fragment of text it shades. The collection is empty for a paragraph without
+        revisions.
+        """
+        return Revisions(self._p, self)
+
+    @property
+    def has_revisions(self) -> bool:
+        """|True| when this paragraph contains one or more tracked changes."""
+        return self._p.has_revisions
+
+    @property
+    def format_revision(self):
+        """The paragraph-format revision record (``<w:pPrChange>``), or |None|.
+
+        Exposed as a :class:`~docx.text.revision.RevisionRecord` carrying the author,
+        date and id of a formatting-only change, using the same editing convention as
+        content revisions. |None| when the paragraph has no paragraph-format revision.
+        """
+        from docx.text.revision import RevisionRecord
+
+        record = self._p.format_revision
+        return None if record is None else RevisionRecord(record, self)
+
+    @property
+    def final_text(self) -> str:
+        """The paragraph text as it will read once every revision is **accepted**.
+
+        Inserted and moved-here text is included; deleted and moved-away text is
+        excluded. Unlike :attr:`text`, this looks *inside* revision wrappers, so a
+        moved fragment is never mistaken for (or dropped from) the final body text.
+        """
+        return self._p.final_text
+
+    @property
+    def original_text(self) -> str:
+        """The paragraph text as it read **before** the outstanding revisions.
+
+        Deleted and moved-away text (read from ``<w:delText>``) is included; inserted
+        and moved-here text is excluded.
+        """
+        return self._p.original_text
+
+    @property
+    def revision_text(self) -> str:
+        """Every text fragment shaded by a revision mark, in document order.
+
+        Gives the "historical" view used to audit exactly which characters were
+        inserted or removed, without confusing either with the final text.
+        """
+        return self._p.revision_text
 
     @property
     def runs(self) -> List[Run]:

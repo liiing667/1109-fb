@@ -117,6 +117,20 @@ class Table(StoryChild):
         return _Rows(self._tbl, self)
 
     @property
+    def column_revision(self):
+        """The column/grid change record for this table, or |None|.
+
+        A column added, removed, or resized with change-tracking on is recorded in a
+        ``<w:tblGridChange>`` element. Exposed with the same editing convention as a
+        content revision (author, date, id) so a changed column in one table is read
+        the same way as an edit anywhere else. Read-only and non-destructive.
+        """
+        from docx.text.revision import RevisionRecord
+
+        record = self._tbl.tblGrid.grid_change
+        return None if record is None else RevisionRecord(record, self)
+
+    @property
     def style(self) -> _TableStyle | None:
         """|_TableStyle| object representing the style applied to this table.
 
@@ -492,6 +506,29 @@ class _Row(Parented):
     @height_rule.setter
     def height_rule(self, value: WD_ROW_HEIGHT_RULE | None):
         self._tr.trHeight_hRule = value
+
+    @property
+    def is_inserted(self) -> bool:
+        """|True| when this whole row was inserted as a tracked change."""
+        return self._tr.is_inserted_row
+
+    @property
+    def is_deleted(self) -> bool:
+        """|True| when this whole row was deleted as a tracked change."""
+        return self._tr.is_deleted_row
+
+    @property
+    def revision(self):
+        """The :class:`~docx.text.revision.RevisionRecord` for this row, or |None|.
+
+        Uses the same editing convention as content revisions: the row's author, date
+        and revision id are read from the ``<w:ins>``/``<w:del>`` mark in its
+        ``<w:trPr>`` without altering the mark.
+        """
+        from docx.text.revision import RevisionRecord
+
+        record = self._tr.row_revision
+        return None if record is None else RevisionRecord(record, self._parent)
 
     @property
     def table(self) -> Table:

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Callable, List, cast
 
+from docx.oxml.ns import qn
 from docx.oxml.parser import OxmlElement
 from docx.oxml.xmlchemy import BaseOxmlElement, ZeroOrMore, ZeroOrOne
 
@@ -16,6 +17,11 @@ if TYPE_CHECKING:
     from docx.oxml.text.pagebreak import CT_LastRenderedPageBreak
     from docx.oxml.text.parfmt import CT_PPr
     from docx.oxml.text.run import CT_R
+
+
+# -- run-level tracked-change wrapper tags, in the order they may appear ------------
+_RUN_REVISION_TAGS = ("w:ins", "w:del", "w:moveFrom", "w:moveTo")
+_RUN_REVISION_XPATH = " | ".join(f"./{tag}" for tag in _RUN_REVISION_TAGS)
 
 
 class CT_P(BaseOxmlElement):
@@ -60,6 +66,91 @@ class CT_P(BaseOxmlElement):
         return self.xpath("./w:r | ./w:hyperlink")
 
     @property
+    def revision_elements(self) -> List[BaseOxmlElement]:
+        """Run-level revision wrappers (`w:ins`, `w:del`, moves) in document order.
+
+        Only revision elements that are *direct children* of the paragraph are
+        returned; nested shading (for example a run inside a hyperlink) is reached
+        through those wrappers instead.
+        """
+        return self.xpath(_RUN_REVISION_XPATH)
+
+    @property
+    def has_revisions(self) -> bool:
+        """|True| when the paragraph shades any run content with a revision mark."""
+        return bool(self.xpath(_RUN_REVISION_XPATH))
+
+    @property
+    def format_revision(self) -> BaseOxmlElement | None:
+        """The `w:pPrChange` record of a paragraph-format revision, or |None|.
+
+        Run-content revisions (insert/delete/move) are exposed through
+        :attr:`revision_elements`; this surfaces the separate record Word writes when
+        only the paragraph *formatting* changed. The element carries the author, date
+        and revision id plus the previous `w:pPr` value.
+        """
+        pPr = self.pPr
+        return None if pPr is None else pPr.find(qn("w:pPrChange"))
+
+    @property
+    def original_text(self) -> str:
+        """The paragraph text as it was *before* the outstanding revisions.
+
+        Inserted and moved-here runs are excluded; deleted and moved-away runs are
+        included, with their text read from `w:delText` elements. Plain runs and
+        hyperlinks are included as usual.
+        """
+        leaf_xpath = (
+            # -- plain content (not shaded by any revision wrapper) --
+            "./w:r/w:t | ./w:r/w:tab | ./w:r/w:br | ./w:r/w:cr"
+            " | ./w:hyperlink//w:t | ./w:hyperlink//w:tab"
+            # -- deleted / moved-away content keeps its text in w:delText --
+            " | ./w:del//w:delText | ./w:moveFrom//w:delText"
+            " | ./w:del//w:tab | ./w:moveFrom//w:tab"
+            " | ./w:del//w:br | ./w:moveFrom//w:br"
+            " | ./w:del//w:cr | ./w:moveFrom//w:cr"
+        )
+        return "".join(str(e) for e in self.xpath(leaf_xpath))
+
+    @property
+    def final_text(self) -> str:
+        """The paragraph text once all outstanding revisions are accepted.
+
+        Inserted and moved-here runs are included; deleted and moved-away runs are
+        excluded. Plain runs and hyperlinks are included as usual.
+        """
+        leaf_xpath = (
+            # -- plain content --
+            "./w:r/w:t | ./w:r/w:tab | ./w:r/w:br | ./w:r/w:cr"
+            " | ./w:hyperlink//w:t | ./w:hyperlink//w:tab"
+            # -- inserted / moved-here content --
+            " | ./w:ins//w:t | ./w:moveTo//w:t"
+            " | ./w:ins//w:tab | ./w:moveTo//w:tab"
+            " | ./w:ins//w:br | ./w:moveTo//w:br"
+            " | ./w:ins//w:cr | ./w:moveTo//w:cr"
+        )
+        return "".join(str(e) for e in self.xpath(leaf_xpath))
+
+    @property
+    def revision_text(self) -> str:
+        """All text shaded by revision marks, in document order.
+
+        Deleted text comes from `w:delText`; inserted text from ordinary `w:t`. This
+        is the "historical fragment" view used to audit what changed.
+        """
+        parts: List[str] = []
+        for rev in self.xpath(_RUN_REVISION_XPATH):
+            parts.append(
+                "".join(
+                    str(e)
+                    for e in rev.xpath(
+                        ".//w:t | .//w:delText | .//w:tab | .//w:br | .//w:cr"
+                    )
+                )
+            )
+        return "".join(parts)
+
+    @property
     def lastRenderedPageBreaks(self) -> List[CT_LastRenderedPageBreak]:
         """All `w:lastRenderedPageBreak` descendants of this paragraph.
 
@@ -100,6 +191,15 @@ class CT_P(BaseOxmlElement):
         their text equivalent.
         """
         return "".join(e.text for e in self.xpath("w:r | w:hyperlink"))
+
+    def all_run_elements(self) -> List[CT_R]:
+        """Every `w:r` in the paragraph, including those shaded by revision marks.
+
+        Runs are returned in document order regardless of whether they sit directly in
+        the paragraph, inside a hyperlink, or inside an insertion/deletion/move
+        wrapper. This supports node-position reconciliation across two reads.
+        """
+        return self.xpath(".//w:r")
 
     def _insert_pPr(self, pPr: CT_PPr) -> CT_PPr:
         self.insert(0, pPr)

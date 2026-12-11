@@ -11,7 +11,7 @@ from lxml import etree
 from lxml.etree import ElementBase, _Element  # pyright: ignore[reportPrivateUsage]
 
 from docx.oxml.exceptions import InvalidXmlError
-from docx.oxml.ns import NamespacePrefixedTag, nsmap, qn
+from docx.oxml.ns import NamespacePrefixedTag, nsmap, pfxmap, qn
 from docx.shared import lazyproperty
 
 if TYPE_CHECKING:
@@ -690,6 +690,16 @@ class BaseOxmlElement(etree.ElementBase, metaclass=MetaOxmlElement):
         Provides standard Open XML namespace mapping (`nsmap`) in centralized location.
         """
         return super().xpath(xpath_str, namespaces=nsmap)
+
+    @property
+    def tag_local_name(self) -> str:
+        """Namespace-prefixed tag name of this element, e.g. ``"w:ins"``.
+
+        Convenient for mapping an element to a public type without dealing in Clark
+        (``{uri}local``) notation.
+        """
+        ns_uri, local = self.tag[1:].split("}")
+        return f"{pfxmap[ns_uri]}:{local}"
 
     @property
     def _nsptag(self) -> str:

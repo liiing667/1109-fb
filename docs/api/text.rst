@@ -12,6 +12,19 @@ Text-related objects
    :members:
 
 
+|Revision| and |Revisions| objects
+---------------------------------
+
+.. autoclass:: docx.text.revision.Revision()
+   :members:
+
+.. autoclass:: docx.text.revision.Revisions()
+   :members:
+
+.. autoclass:: docx.text.revision.RevisionRecord()
+   :members:
+
+
 |ParagraphFormat| objects
 -------------------------
 
