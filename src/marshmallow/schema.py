@@ -837,6 +837,164 @@ class Schema(metaclass=SchemaMeta):
             return typing.cast("dict[str, list[str]]", exc.messages)
         return {}
 
+    def preview_load(
+        self,
+        data: Mapping[str, typing.Any] | Sequence[Mapping[str, typing.Any]],
+        *,
+        many: bool | None = None,
+        partial: bool | types.StrSequenceOrSet | None = None,
+        unknown: types.UnknownOption | None = None,
+        ttl: float | None = 300.0,
+        store: typing.Any = None,
+        copy_input: bool = True,
+    ):
+        """Deserialize and validate ``data`` without running commit hooks.
+
+        The returned :class:`marshmallow.preview.Preview` contains the
+        deserialized ``data`` and current ``errors``.  Per-field results are
+        cached for ``ttl`` seconds so :meth:`commit_load` can reuse them for
+        unchanged input, possibly from another schema instance.
+
+        The schema's own ``@post_load`` hooks are not invoked by a preview and
+        the input is defensively copied when possible, so displaying a preview
+        has no commit side effects.  Nested schemas are still deserialized
+        through their normal field machinery (as with :meth:`validate`).
+
+        :param data: The data to preview.
+        :param many: Whether to preview ``data`` as a collection.
+        :param partial: Same meaning as for :meth:`load`.
+        :param unknown: Same meaning as for :meth:`load`.
+        :param ttl: Preview lifetime in seconds. ``None`` disables expiry.
+        :param store: Optional :class:`marshmallow.preview.PreviewStore`.
+        :param copy_input: Copy ``data`` before preprocessing (default `True`).
+        :return: A :class:`marshmallow.preview.Preview`.
+        """
+        from marshmallow.preview import preview as _preview  # noqa: PLC0415
+
+        return _preview(
+            self,
+            data,
+            many=many,
+            partial=partial,
+            unknown=unknown,
+            ttl=ttl,
+            store=store,
+            copy_input=copy_input,
+        )
+
+    def preview(
+        self,
+        data: Mapping[str, typing.Any] | Sequence[Mapping[str, typing.Any]],
+        *,
+        many: bool | None = None,
+        partial: bool | types.StrSequenceOrSet | None = None,
+        unknown: types.UnknownOption | None = None,
+        ttl: float | None = 300.0,
+        store: typing.Any = None,
+        copy_input: bool = True,
+    ):
+        """Alias for :meth:`preview_load`.
+
+        Prefer :meth:`preview_load` when a schema defines its own ``preview``
+        method for domain logic.
+        """
+        return self.preview_load(
+            data,
+            many=many,
+            partial=partial,
+            unknown=unknown,
+            ttl=ttl,
+            store=store,
+            copy_input=copy_input,
+        )
+
+    def commit_load(
+        self,
+        data: Mapping[str, typing.Any] | Sequence[Mapping[str, typing.Any]] | None = None,
+        *,
+        preview: typing.Any,
+        many: bool | None = None,
+        partial: bool | types.StrSequenceOrSet | None = None,
+        unknown: types.UnknownOption | None = None,
+        indices: typing.Iterable[int] | int | None = None,
+        on_expired: str = "raise",
+        return_metrics: bool = False,
+        store: typing.Any = None,
+        copy_input: bool = True,
+    ):
+        """Commit a preview and return the loaded object(s).
+
+        Results cached by :meth:`preview_load` are reused for unchanged input.
+        Only changed items (and, for cacheable fields, changed fields) are
+        converted again.  ``@post_load`` hooks run exactly once during commit.
+
+        With ``many=True``, ``indices`` selects the rows to commit.  Rows that
+        were not selected are not recomputed, which makes confirming a small
+        subset of a large collection cheap.  Error keys remain the current row
+        indices of the input.
+
+        :param data: The input data.  If omitted, the previewed input is reused.
+        :param preview: A :class:`marshmallow.preview.Preview`, its token, or
+            internal preview state.
+        :param many: Whether the input is a collection. Defaults to the
+            preview's value.
+        :param partial: Defaults to the preview's value.
+        :param unknown: Defaults to the preview's value.
+        :param indices: Optional input row indices to commit when ``many=True``.
+        :param on_expired: ``"raise"`` (default) or ``"recompute"``.
+        :param return_metrics: Return ``(data, metrics)`` instead of ``data``.
+        :param store: Optional preview store used to resolve a token.
+        :param copy_input: Copy ``data`` before preprocessing (default `True`).
+        :return: Deserialized data, or ``(data, metrics)`` when requested.
+        """
+        from marshmallow.preview import commit as _commit  # noqa: PLC0415
+
+        return _commit(
+            self,
+            data,
+            preview=preview,
+            many=many,
+            partial=partial,
+            unknown=unknown,
+            indices=indices,
+            on_expired=on_expired,
+            return_metrics=return_metrics,
+            store=store,
+            copy_input=copy_input,
+        )
+
+    def commit(
+        self,
+        data: Mapping[str, typing.Any] | Sequence[Mapping[str, typing.Any]] | None = None,
+        *,
+        preview: typing.Any,
+        many: bool | None = None,
+        partial: bool | types.StrSequenceOrSet | None = None,
+        unknown: types.UnknownOption | None = None,
+        indices: typing.Iterable[int] | int | None = None,
+        on_expired: str = "raise",
+        return_metrics: bool = False,
+        store: typing.Any = None,
+        copy_input: bool = True,
+    ):
+        """Alias for :meth:`commit_load`.
+
+        Prefer :meth:`commit_load` when a schema defines its own ``commit``
+        method (for example a ``@post_load`` persistence hook).
+        """
+        return self.commit_load(
+            data,
+            preview=preview,
+            many=many,
+            partial=partial,
+            unknown=unknown,
+            indices=indices,
+            on_expired=on_expired,
+            return_metrics=return_metrics,
+            store=store,
+            copy_input=copy_input,
+        )
+
     ##### Private Helpers #####
 
     def _do_load(

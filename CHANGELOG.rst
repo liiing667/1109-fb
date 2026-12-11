@@ -1,6 +1,17 @@
 Changelog
 =========
 
+Next
+----
+
+Features:
+
+- Add an opt-in ``Schema.preview_load`` / ``Schema.commit_load`` workflow
+  (also exposed as ``preview`` / ``commit``).  Preview results are cached for a
+  short time, reused by a later commit for unchanged input, and can be scoped
+  to selected rows of a large collection.  Preview does not run ``@post_load``
+  hooks.  See :doc:`marshmallow.preview`.
+
 4.4.0 (2026-11-03)
 ------------------
 

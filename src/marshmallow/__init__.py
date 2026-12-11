@@ -7,7 +7,19 @@ from marshmallow.decorators import (
     validates,
     validates_schema,
 )
-from marshmallow.exceptions import ValidationError
+from marshmallow.exceptions import (
+    PreviewError,
+    PreviewExpired,
+    PreviewMismatch,
+    PreviewNotFound,
+    ValidationError,
+)
+from marshmallow.preview import (
+    CommitMetrics,
+    Preview,
+    PreviewStore,
+    default_preview_store,
+)
 from marshmallow.schema import Schema, SchemaOpts
 
 from . import fields
@@ -15,10 +27,18 @@ from . import fields
 __all__ = [
     "EXCLUDE",
     "INCLUDE",
+    "CommitMetrics",
+    "Preview",
+    "PreviewError",
+    "PreviewExpired",
+    "PreviewMismatch",
+    "PreviewNotFound",
+    "PreviewStore",
     "RAISE",
     "Schema",
     "SchemaOpts",
     "ValidationError",
+    "default_preview_store",
     "fields",
     "missing",
     "post_dump",

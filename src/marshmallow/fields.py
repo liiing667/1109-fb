@@ -168,6 +168,11 @@ class Field(typing.Generic[_InternalT]):
     #  for those fields
     _CHECK_ATTRIBUTE = True
 
+    #: Whether a field's deserialized value may be reused by a preview/commit
+    #: workflow when its raw input is unchanged.  Set this to `False` for custom
+    #: fields whose deserialization depends on other input fields.
+    preview_cacheable = True
+
     #: Default error messages for various kinds of errors. The keys in this dictionary
     #: are passed to `Field.make_error`. The values are error messages passed to
     #: :exc:`marshmallow.exceptions.ValidationError`.

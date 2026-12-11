@@ -62,6 +62,22 @@ class RegistryError(NameError):
     """
 
 
+class PreviewError(MarshmallowError):
+    """Base class for preview/commit workflow errors."""
+
+
+class PreviewNotFound(PreviewError, LookupError):
+    """Raised when a preview token is unknown or has been discarded."""
+
+
+class PreviewExpired(PreviewError):
+    """Raised when a preview is committed after its lifetime has elapsed."""
+
+
+class PreviewMismatch(PreviewError, ValueError):
+    """Raised when a preview is committed with a different schema configuration."""
+
+
 class StringNotCollectionError(MarshmallowError, TypeError):
     """Raised when a string is passed when a list of strings is expected."""
 
