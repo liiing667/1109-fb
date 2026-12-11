@@ -1,8 +1,195 @@
+from bisect import bisect_right
+from collections import defaultdict
+from dataclasses import dataclass
+
 from django.db import transaction
-from django.db.models import Case, ForeignKey, ManyToManyField, Q, When
+from django.db.models import (
+    Case,
+    Exists,
+    ForeignKey,
+    ManyToManyField,
+    OuterRef,
+    Q,
+    When,
+)
 from django.forms.models import model_to_dict
 
 from simple_history.exceptions import AlternativeManagerError, NotHistoricalModelError
+
+
+@dataclass(frozen=True)
+class ResolvedRelation:
+    """
+    The value of a related object at a particular point in time.
+
+    ``instance`` is the model instance that should be used for display when the
+    object existed.  When the object had already been deleted at that point in
+    time, ``instance`` is ``None`` and ``name`` contains the last known name (if
+    any) so that callers can still render and audit the historical reference.
+    """
+
+    model: type
+    pk: object
+    instance: object | None = None
+    name: str | None = None
+    is_deleted: bool = False
+    # True when the related object changed before the history table started
+    # recording it (or was never history-tracked).  The current object is used
+    # as a best-effort display value, but callers can expose that fact.
+    history_unavailable: bool = False
+    # Whether the related model has a history table at all.  This lets callers
+    # distinguish "the old name was not recorded" from "this relation is not
+    # history-tracked", without changing the display for the latter.
+    history_tracked: bool = False
+
+    @property
+    def name_unavailable(self) -> bool:
+        return self.name is None
+
+
+class HistoricalRelationResolver:
+    """
+    Resolve foreign-key references at the time of one or more historical
+    records, without issuing a query for every record.
+
+    Requests are collected first and then resolved together: one history query
+    per related model (plus, only when necessary, one query for current objects
+    that have no history rows).  This is what keeps rendering a page of history
+    from degenerating into a query per row.
+    """
+
+    def __init__(self):
+        self._requests = defaultdict(set)
+        self._cache = {}
+        self._loaded_models = set()
+
+    def request(self, model, pk, as_of):
+        if pk is None:
+            return
+        self._requests[model].add((pk, as_of))
+        self._cache.pop((model, pk, as_of), None)
+
+    def resolve(self, model, pk, as_of):
+        if pk is None:
+            return None
+        key = (model, pk, as_of)
+        if key not in self._cache:
+            self.request(model, pk, as_of)
+            # A batch may already have been resolved for this model.  Drop the
+            # loaded marker so the new request is included in the next batch.
+            self._loaded_models.discard(model)
+            self.prepare()
+        return self._cache[key]
+
+    def prepare(self):
+        """Resolve all outstanding requests in batch."""
+        for model in list(self._requests):
+            if model not in self._loaded_models:
+                self._load_model(model)
+                self._loaded_models.add(model)
+
+    def _load_model(self, model):
+        requests = self._requests[model]
+        if not requests:
+            return
+
+        pks = {pk for pk, _ in requests}
+        max_as_of = max(as_of for _, as_of in requests)
+        manager_name = getattr(model._meta, "simple_history_manager_attribute", None)
+        history_manager = getattr(model, manager_name, None) if manager_name else None
+
+        resolved_pks = set()
+        if history_manager is not None:
+            history_model = history_manager.model
+            pk_name = get_app_model_primary_key_name(model)
+            current_pk_name = model._meta.pk.attname
+            rows = list(
+                history_model._default_manager.annotate(
+                    _current_exists=Exists(
+                        model._default_manager.filter(
+                            **{current_pk_name: OuterRef(pk_name)}
+                        )
+                    )
+                )
+                .filter(
+                    **{f"{pk_name}__in": pks, "history_date__lte": max_as_of}
+                )
+                .order_by(pk_name, "history_date", "history_id")
+            )
+            rows_by_pk = defaultdict(list)
+            for row in rows:
+                rows_by_pk[getattr(row, pk_name)].append(row)
+
+            for pk, as_of in requests:
+                related_rows = rows_by_pk.get(pk, [])
+                row_dates = [row.history_date for row in related_rows]
+                index = bisect_right(row_dates, as_of) - 1
+                if index >= 0:
+                    row = related_rows[index]
+                    if row.history_type == "-" or not getattr(
+                        row, "_current_exists", True
+                    ):
+                        # The object had been deleted by this point.  Keep the
+                        # last name we know was actually observed, so a removed
+                        # relation does not erase its previous state.
+                        previous = None
+                        if row.history_type != "-":
+                            previous = row
+                        else:
+                            previous = next(
+                                (
+                                    candidate
+                                    for candidate in reversed(related_rows[:index])
+                                    if candidate.history_type != "-"
+                                ),
+                                None,
+                            )
+                        instance = previous.instance if previous is not None else None
+                        self._cache[(model, pk, as_of)] = ResolvedRelation(
+                            model=model,
+                            pk=pk,
+                            instance=instance,
+                            name=str(instance) if instance is not None else None,
+                            is_deleted=True,
+                            history_unavailable=previous is None,
+                            history_tracked=True,
+                        )
+                    else:
+                        instance = row.instance
+                        self._cache[(model, pk, as_of)] = ResolvedRelation(
+                            model=model,
+                            pk=pk,
+                            instance=instance,
+                            name=str(instance),
+                            history_tracked=True,
+                        )
+                    resolved_pks.add(pk)
+
+        # Objects without a matching history row at that time may not be
+        # history-tracked at all, or their history may predate the tracked
+        # period.  Fall back to the current row rather than hiding the value.
+        fallback_pks = pks - resolved_pks
+        current_objects = {}
+        if fallback_pks:
+            current_objects = {
+                obj.pk: obj
+                for obj in model._default_manager.filter(pk__in=fallback_pks)
+            }
+
+        for pk, as_of in requests:
+            key = (model, pk, as_of)
+            if key in self._cache:
+                continue
+            instance = current_objects.get(pk)
+            self._cache[key] = ResolvedRelation(
+                model=model,
+                pk=pk,
+                instance=instance,
+                name=str(instance) if instance is not None else None,
+                is_deleted=instance is None,
+                history_unavailable=True,
+                history_tracked=history_manager is not None,
+            )
 
 
 def update_change_reason(instance, reason):

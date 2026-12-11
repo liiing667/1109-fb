@@ -1,5 +1,6 @@
 {% extends "admin/change_form.html" %}
 {% load i18n admin_urls %}
+{% load historical_related %}
 {% load url from simple_history_compat %}
 
 {% block breadcrumbs %}
@@ -31,4 +32,16 @@
 
 {% block form_top %}
 <p>{% if not revert_disabled %}{% blocktrans %}Press the 'Revert' button below to revert to this version of the object.{% endblocktrans %}{% endif %}{% if change_history %}{% blocktrans %}Press the 'Change History' button below to edit the history.{% endblocktrans %}{% endif %}</p>
+{% historical_related_values original as related_values %}
+{% if related_values %}
+<div class="module aligned">
+  <h2>{% trans "Related values at this point in time" %}</h2>
+  {% for item in related_values %}
+    <div class="form-row">
+      <label>{{ item.label }}:</label>
+      <div class="readonly">{{ item.value }}{% if item.history_unavailable %} <em>{% trans "historical name not recorded; showing the current name" %}</em>{% endif %} ({{ item.id_field }}={{ item.id }})</div>
+    </div>
+  {% endfor %}
+</div>
+{% endif %}
 {% endblock %}

@@ -6,6 +6,7 @@ from django.db.models import ManyToManyField, Model
 from django.utils.html import conditional_escape
 from django.utils.safestring import SafeString, mark_safe
 from django.utils.text import capfirst
+from django.utils.translation import gettext as _
 
 from .models import HistoricalChanges, ModelChange, ModelChangeValue, ModelDelta
 from .utils import get_m2m_reverse_field_name
@@ -17,7 +18,12 @@ def conditional_str(obj: Any) -> str:
     """
     if isinstance(obj, str):
         return obj
-    return str(obj)
+    result = str(obj)
+    if getattr(obj, "_history_name_unavailable", False):
+        result += " [{}]".format(
+            _("historical name not recorded; showing the current name")
+        )
+    return result
 
 
 def is_safe_str(s: Any) -> bool:

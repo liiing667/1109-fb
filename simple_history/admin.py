@@ -11,7 +11,7 @@ from django.contrib.admin.views.main import PAGE_VAR
 from django.contrib.auth import get_permission_codename, get_user_model
 from django.core.exceptions import PermissionDenied
 from django.core.paginator import Paginator
-from django.db.models import QuerySet
+from django.db.models import ForeignKey, QuerySet
 from django.shortcuts import get_object_or_404, render
 from django.urls import re_path, reverse
 from django.utils.encoding import force_str
@@ -20,9 +20,17 @@ from django.utils.text import capfirst
 from django.utils.translation import gettext as _
 
 from .manager import HistoricalQuerySet, HistoryManager
-from .models import HistoricalChanges
+from .models import (
+    HistoricalChanges,
+    _relation_targets_pk,
+    populate_historical_related_values,
+)
 from .template_utils import HistoricalRecordContextHelper
-from .utils import get_history_manager_for_model, get_history_model_for_model
+from .utils import (
+    HistoricalRelationResolver,
+    get_history_manager_for_model,
+    get_history_model_for_model,
+)
 
 SIMPLE_HISTORY_EDIT = getattr(settings, "SIMPLE_HISTORY_EDIT", False)
 
@@ -79,6 +87,7 @@ class SimpleHistoryAdmin(admin.ModelAdmin):
         paginator = Paginator(historical_records, self.history_list_per_page)
         page_obj = paginator.get_page(request.GET.get(PAGE_VAR))
         page_range = paginator.get_elided_page_range(page_obj.number)
+        self.prepare_history_related_objects(page_obj.object_list)
 
         # Set attribute on each historical record from admin methods
         for history_list_entry in history_list_display:
@@ -140,6 +149,35 @@ class SimpleHistoryAdmin(admin.ModelAdmin):
         # Prefetch related objects to reduce the number of DB queries when diffing
         qs = qs._select_related_history_tracked_objs()
         return qs
+
+    def prepare_history_related_objects(
+        self, historical_records: Sequence[HistoricalChanges]
+    ) -> HistoricalRelationResolver:
+        """
+        Resolve all foreign-key references for a page of history records in
+        batches, and attach the resolver to each record.
+
+        This is used by both the history list's "Object" column and the change
+        summary.  It ensures a relation that was renamed or removed later is
+        shown with its value at the time of each historical record, without a
+        query per record.
+        """
+        resolver = HistoricalRelationResolver()
+        for record in historical_records:
+            for field in record.tracked_fields:
+                if not isinstance(field, ForeignKey):
+                    continue
+                if not _relation_targets_pk(field):
+                    continue
+                resolver.request(
+                    field.remote_field.model,
+                    getattr(record, field.attname),
+                    record.history_date,
+                )
+        resolver.prepare()
+        for record in historical_records:
+            record._history_relation_resolver = resolver
+        return resolver
 
     def get_history_list_display(self, request) -> Sequence[str]:
         """
@@ -216,9 +254,23 @@ class SimpleHistoryAdmin(admin.ModelAdmin):
         model = getattr(
             self.model, self.model._meta.simple_history_manager_attribute
         ).model
-        obj = get_object_or_404(
+        historical_record = get_object_or_404(
             model, **{original_opts.pk.attname: object_id, "history_id": version_id}
-        ).instance
+        )
+        resolver = HistoricalRelationResolver()
+        for field in historical_record.tracked_fields:
+            if isinstance(field, ForeignKey):
+                if not _relation_targets_pk(field):
+                    continue
+                resolver.request(
+                    field.remote_field.model,
+                    getattr(historical_record, field.attname),
+                    historical_record.history_date,
+                )
+        resolver.prepare()
+        historical_record._history_relation_resolver = resolver
+        obj = historical_record.instance
+        populate_historical_related_values(obj, historical_record, resolver)
         obj._state.adding = False
 
         if not self.has_view_history_or_change_history_permission(request, obj):
@@ -231,7 +283,19 @@ class SimpleHistoryAdmin(admin.ModelAdmin):
 
         if "_change_history" in request.POST and SIMPLE_HISTORY_EDIT:
             history = get_history_manager_for_model(obj)
-            obj = history.get(pk=version_id).instance
+            historical_record = history.get(pk=version_id)
+            resolver = HistoricalRelationResolver()
+            for field in historical_record.tracked_fields:
+                if isinstance(field, ForeignKey) and _relation_targets_pk(field):
+                    resolver.request(
+                        field.remote_field.model,
+                        getattr(historical_record, field.attname),
+                        historical_record.history_date,
+                    )
+            resolver.prepare()
+            historical_record._history_relation_resolver = resolver
+            obj = historical_record.instance
+            populate_historical_related_values(obj, historical_record, resolver)
 
         formsets = []
         form_class = self.get_form(request, obj)

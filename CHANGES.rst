@@ -12,6 +12,12 @@ Unreleased
 
 **Bug fixes:**
 
+- Historical foreign-key references in the admin history list now show the
+  related object's name at each record's point in time instead of the current
+  name. Deleted relations retain their last known name and original id, and a
+  page of history records resolves its related objects in batches rather than
+  querying once per record.
+
 
 **Other changes:**
 

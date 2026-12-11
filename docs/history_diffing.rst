@@ -53,6 +53,13 @@ the model modifications.
     reference to the deleted object's model, as well as a ``pk`` field with the value of
     the deleted object's primary key.
 
+    When the related model is history-tracked, the displayed object is resolved
+    at the historical record's point in time.  A relation that was renamed,
+    removed, or re-created with the same name later therefore keeps the name and
+    primary key that were actually referenced by that record.  If no historical
+    name was ever recorded for an older entry, the current value is used as a
+    fallback and is identified as such in the admin history view.
+
     Note that this will add extra database queries for each related field that's been
     changed - as long as the related objects have not been prefetched
     (using e.g. ``select_related()``).

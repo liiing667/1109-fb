@@ -3,7 +3,7 @@ import importlib
 import uuid
 import warnings
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 from typing import TYPE_CHECKING, Any, Union
 
@@ -45,6 +45,7 @@ from .signals import (
     pre_create_historical_m2m_records,
     pre_create_historical_record,
 )
+from .utils import HistoricalRelationResolver, ResolvedRelation
 
 try:
     from asgiref.local import Local as LocalContext
@@ -1018,10 +1019,126 @@ class HistoricalObjectDescriptor:
         if instance is None:
             return self
         values = {f.attname: getattr(instance, f.attname) for f in self.fields_included}
-        return self.model(**values)
+        result = self.model(**values)
+        resolver = getattr(instance, "_history_relation_resolver", None)
+        if resolver is None:
+            resolver = HistoricalRelationResolver()
+            for field in self.fields_included:
+                if isinstance(field, ForeignKey) and _relation_targets_pk(field):
+                    resolver.request(
+                        field.remote_field.model,
+                        getattr(instance, field.attname),
+                        instance.history_date,
+                    )
+            resolver.prepare()
+            instance._history_relation_resolver = resolver
+        if resolver is not None:
+            populate_historical_related_values(
+                result,
+                instance,
+                resolver,
+                fields=self.fields_included,
+            )
+        return result
+
+
+def _relation_value_from_resolved(
+    resolved: ResolvedRelation | None, *, prefer_instance: bool = False
+):
+    if resolved is None:
+        return None
+    if resolved.instance is not None and (
+        prefer_instance or not resolved.is_deleted
+    ):
+        return resolved.instance
+    return DeletedObject(
+        resolved.model,
+        resolved.pk,
+        name=resolved.name,
+        name_unavailable=resolved.name_unavailable,
+        history_tracked=resolved.history_tracked,
+    )
+
+
+def _relation_targets_pk(field: ForeignKey) -> bool:
+    """
+    The resolver follows a relation by primary key.  Foreign keys using
+    ``to_field`` need Django's normal descriptor semantics, since their stored
+    value is not the related model's primary key.
+    """
+    related_model = field.remote_field.model
+    return field.target_field.attname == related_model._meta.pk.attname
+
+
+def populate_historical_related_values(
+    target, historical_record, resolver, *, fields=None
+):
+    """
+    Populate ``target``'s foreign-key cache with the related values that were
+    visible at ``historical_record.history_date``.
+
+    Historical records normally store only a foreign key's database id.  The
+    related table, however, may have been renamed or deleted since then.  Using
+    the resolver avoids both showing today's name for an old record and issuing
+    one query per history row.
+    """
+    if fields is None:
+        fields = historical_record.tracked_fields
+    for field in fields:
+        if not isinstance(field, ForeignKey) or not _relation_targets_pk(field):
+            continue
+        pk = getattr(historical_record, field.attname)
+        resolved = resolver.resolve(
+            field.remote_field.model, pk, historical_record.history_date
+        )
+        value = _relation_value_from_resolved(resolved, prefer_instance=True)
+        if value is not None:
+            if resolved.history_unavailable and resolved.instance is not None:
+                try:
+                    value._history_name_unavailable = True
+                except AttributeError:
+                    pass
+            target._state.fields_cache[field.name] = value
+    return target
 
 
 class HistoricalChanges(ModelTypeHint):
+    def _get_related_object_for_display(self, field, foreign_key):
+        """
+        Return the related object that was visible at this record's time.
+
+        A temporary single-record resolver is used when the caller has not
+        supplied a batch resolver (as the admin does).  This keeps direct
+        ``diff_against()`` calls correct as well, while the batch path can
+        resolve a whole page of records together.
+        """
+        if foreign_key is None:
+            return None
+        if not _relation_targets_pk(field):
+            try:
+                return getattr(self, field.name)
+            except ObjectDoesNotExist:
+                return DeletedObject(field.remote_field.model, foreign_key)
+        resolver = getattr(self, "_history_relation_resolver", None)
+        if resolver is None:
+            resolver = HistoricalRelationResolver()
+            resolver.request(field.remote_field.model, foreign_key, self.history_date)
+            resolver.prepare()
+        resolved = resolver.resolve(
+            field.remote_field.model, foreign_key, self.history_date
+        )
+        value = _relation_value_from_resolved(resolved)
+        if (
+            resolved is not None
+            and resolved.history_unavailable
+            and resolved.instance is not None
+        ):
+            try:
+                value._history_name_unavailable = True
+            except AttributeError:
+                pass
+        return value
+
     def diff_against(
         self,
         old_history: "HistoricalChanges",
@@ -1101,16 +1218,9 @@ class HistoricalChanges(ModelTypeHint):
                     # Set the fields to their related model objects instead of
                     # the raw PKs from `model_to_dict()`
                     def get_value(record, foreign_key):
-                        try:
-                            value = getattr(record, field)
-                        # `value` seems to be None (without raising this exception)
-                        # if the object has not been refreshed from the database
-                        except ObjectDoesNotExist:
-                            value = None
-
-                        if value is None:
-                            value = DeletedObject(field_meta.related_model, foreign_key)
-                        return value
+                        return record._get_related_object_for_display(
+                            field_meta, foreign_key
+                        )
 
                     old_value = get_value(old_history, old_value)
                     new_value = get_value(self, new_value)
@@ -1159,8 +1269,20 @@ class HistoricalChanges(ModelTypeHint):
 
                     # Set the through fields to their related model objects instead of
                     # the raw PKs from `values()`
-                    def rows_with_foreign_key_objs(m2m_qs):
+                    def rows_with_foreign_key_objs(m2m_qs, record):
                         def get_value(obj, through_field):
+                            meta = m2m_through_model_opts.get_field(through_field)
+                            foreign_key = getattr(obj, meta.attname)
+                            resolver = getattr(
+                                record, "_history_relation_resolver", None
+                            )
+                            if resolver is not None and foreign_key is not None:
+                                resolved = resolver.resolve(
+                                    meta.related_model,
+                                    foreign_key,
+                                    record.history_date,
+                                )
+                                return _relation_value_from_resolved(resolved)
                             try:
                                 value = getattr(obj, through_field)
                             # If the related object has been deleted, `value` seems to
@@ -1169,8 +1291,6 @@ class HistoricalChanges(ModelTypeHint):
                                 value = None
 
                             if value is None:
-                                meta = m2m_through_model_opts.get_field(through_field)
-                                foreign_key = getattr(obj, meta.attname)
                                 value = DeletedObject(meta.related_model, foreign_key)
                             return value
 
@@ -1183,8 +1303,8 @@ class HistoricalChanges(ModelTypeHint):
                             for through_obj in m2m_qs.select_related(*fk_fields)
                         ]
 
-                    old_rows = rows_with_foreign_key_objs(old_m2m_qs)
-                    new_rows = rows_with_foreign_key_objs(new_m2m_qs)
+                    old_rows = rows_with_foreign_key_objs(old_m2m_qs, old_history)
+                    new_rows = rows_with_foreign_key_objs(new_m2m_qs, self)
 
                 change = ModelChange(field, old_rows, new_rows)
                 changes.append(change)
@@ -1196,12 +1316,25 @@ class HistoricalChanges(ModelTypeHint):
 class DeletedObject:
     model: type[models.Model]
     pk: Any
+    # The name observed at the historical record's point in time.  It is not
+    # part of equality/hash so that existing ``DeletedObject(Model, pk)``
+    # values remain comparable while callers can still inspect the old name.
+    name: str | None = field(default=None, compare=False)
+    name_unavailable: bool = field(default=False, compare=False)
+    history_tracked: bool = field(default=False, compare=False)
 
     def __str__(self):
         deleted_model_str = _("Deleted %(type_name)s") % {
             "type_name": self.model._meta.verbose_name,
         }
-        return f"{deleted_model_str} (pk={self.pk})"
+        result = f"{deleted_model_str} (pk={self.pk})"
+        if self.name is not None:
+            result += " [last known name: {}]".format(self.name)
+        elif self.name_unavailable and self.history_tracked:
+            result += " [{}]".format(
+                _("name not recorded for this historical version")
+            )
+        return result
 
 
 # Either:
