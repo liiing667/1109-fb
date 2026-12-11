@@ -167,18 +167,42 @@ module Audited
         previous_attributes = reconstruct_attributes(all_audits - targeted_audits)
 
         targeted_audits.map do |audit|
-          previous_attributes.merge!(audit.new_attributes)
-          revision_with(previous_attributes.merge!(version: audit.version))
+          previous_attributes.merge!(audit.effective_new_attributes)
+          revision_with(previous_attributes.merge!(audit_version: audit.version))
         end
       end
 
       # Get a specific revision specified by the version number, or +:previous+
       # Returns nil for versions greater than revisions count
       def revision(version)
-        if version == :previous || audits.last.version >= version
-          revision_with Audited.audit_class.reconstruct_attributes(audits_to(version))
-        end
+        target_version = resolve_revision_version(version)
+        latest_version = latest_audit_version
+        return nil if target_version.nil? || latest_version.nil?
+        return nil if target_version.is_a?(Integer) && target_version > latest_version
+
+        # Version 0 is not a stored revision.  The historical API has treated
+        # it as the current in-memory record for array-attribute reconstruction.
+        return revision_with({}) if target_version == 0
+
+        revision_audits = audits.to_version(target_version).to_a
+        return nil if revision_audits.empty?
+
+        revision_with Audited.audit_class.reconstruct_attributes(revision_audits)
       end
+
+      def historical_preview(version_or_audit = nil, options = {})
+        preview_request = options.dup
+        preview_request[:auditable] = self
+
+        if version_or_audit.respond_to?(:audited_changes)
+          preview_request[:audit] = version_or_audit
+        elsif version_or_audit.present?
+          preview_request[:version] = version_or_audit
+        end
+
+        Audited::History.preview(preview_request)
+      end
+      alias_method :preview_revision, :historical_preview
 
       # Find the oldest revision recorded prior to the date/time provided.
       def revision_at(date_or_time)
@@ -203,9 +227,17 @@ module Audited
 
       # Combine multiple audits into one.
       def combine_audits(audits_to_combine)
-        combine_target = audits_to_combine.last
-        combine_target.audited_changes = audits_to_combine.pluck(:audited_changes).reduce(&:merge)
-        combine_target.comment = "#{combine_target.comment}\nThis audit is the result of multiple audits being combined."
+        source_audits = audits_to_combine.to_a
+        combine_target = source_audits.last
+        combine_target.audited_changes =
+          source_audits.map { |audit| audit.audited_changes || {} }.reduce({}, &:merge)
+        combine_target.comment = [combine_target.comment, Audited::Audit::COMBINED_AUDIT_NOTICE]
+                                 .compact.reject(&:blank?).join("\n")
+
+        metadata = build_combine_metadata(source_audits, combine_target)
+        if combine_target.class.column_names.include?(Audited::Audit::MERGE_METADATA_COLUMN)
+          combine_target.merge_metadata = Audited::Audit.dump_merge_metadata(metadata)
+        end
 
         transaction do
           begin
@@ -216,6 +248,42 @@ module Audited
             # both combining operations will be the same. Ignoring this error allows one of the combines to go through successfully.
           end
         end
+      end
+
+      def build_combine_metadata(source_audits, combine_target)
+        versions = []
+        actions = []
+        entry_kinds = {}
+
+        source_audits.each do |audit|
+          metadata = Audited::Audit.merge_metadata(audit)
+
+          if metadata["versions"]
+            versions.concat(metadata["versions"])
+            actions.concat(metadata["actions"] || [audit.action])
+            metadata["entries"]&.each { |key, kind| entry_kinds[key.to_s] = kind }
+          else
+            versions << audit.version
+            actions << audit.action
+            (audit.audited_changes || {}).each do |key, value|
+              entry_kinds[key.to_s] =
+                audit.action.to_s == "update" && change_pair?(value) ? "change" : "snapshot"
+            end
+          end
+        end
+
+        {
+          "format" => 1,
+          "versions" => versions.uniq.sort,
+          "actions" => actions,
+          "from_version" => versions.min,
+          "to_version" => combine_target.version,
+          "entries" => entry_kinds
+        }
+      end
+
+      def change_pair?(value)
+        value.is_a?(Array) && value.length == 2
       end
 
       protected
@@ -445,9 +513,22 @@ module Audited
       end
 
       def reconstruct_attributes(audits)
-        attributes = {}
-        audits.each { |audit| attributes.merge!(audit.new_attributes) }
-        attributes
+        Audited.audit_class.reconstruct_attributes(audits).except(:audit_version)
+      end
+
+      def resolve_revision_version(version)
+        return version unless version == :previous
+
+        if audit_version
+          audit_version - 1
+        else
+          previous = audits.descending.offset(1).first
+          previous ? previous.version : 1
+        end
+      end
+
+      def latest_audit_version
+        audits.maximum(:version) || audits.last&.version
       end
     end
 

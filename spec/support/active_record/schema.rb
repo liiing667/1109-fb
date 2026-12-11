@@ -77,6 +77,7 @@ ActiveRecord::Schema.define do
     t.column :audited_changes, :text
     t.column :version, :integer, default: 0
     t.column :comment, :string
+    t.column :merge_metadata, :text
     t.column :remote_address, :string
     t.column :request_uuid, :string
     t.column :created_at, :datetime

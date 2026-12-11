@@ -56,3 +56,4 @@ end
 
 require "audited/sweeper"
 require "audited/railtie" if Audited.const_defined?(:Rails)
+require "audited/history"

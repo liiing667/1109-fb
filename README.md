@@ -113,6 +113,52 @@ user.revision(1)
 user.revision_at(Date.parse("2016-01-01"))
 ```
 
+### Reviewing a historical point before re-execution
+
+`revision` builds an in-memory record, but retention compaction can merge the
+oldest audit segment into one row. Use `Audited::History.preview` when an
+operations review needs the exact coverage of a historical point and a separate
+view of the current business state.
+
+```ruby
+audit = approval.audits.find_by(version: 3)
+preview = Audited::History.preview(audit: audit)
+
+preview.complete?          # true only when the retained chain covers the point
+preview.attributes        # reconstructed values from audit records
+preview.record            # an unsaved model populated with those values
+preview.coverage          # retained versions, merged ranges, and missing fields
+preview.replay_plan       # update/create/conflicting lifecycle and field diff
+preview.warnings
+```
+
+The preview is read-only. It does not save the reconstructed record or create
+another audit. A requested version inside a merged prefix is reported as partial
+when the separate intermediate audit was removed; the coverage object lists the
+versions and attributes that remain confirmable.
+
+A model can also request a preview by version or audit:
+
+```ruby
+approval.historical_preview(3)
+approval.preview_revision(audit)
+```
+
+For a small set of historical points across several objects, use the batch
+entry point. It queries the relevant audit rows and does not load every
+auditable object into application memory:
+
+```ruby
+Audited::History.preview_many([audit_one, audit_two])
+Audited::History.preview_audit_ids([audit_one.id, audit_two.id])
+```
+
+After a record is destroyed and the same primary key is registered again, the
+preview separates the old and new create lifecycles. If the target audit belongs
+to the earlier lifecycle while a later create exists for the same identifier,
+the report marks `coverage[:identity_reused]` and returns
+`replay_plan[:action] == :conflicting_lifecycle`.
+
 ### Specifying columns
 
 By default, a new audit is created for any attribute changes. You can, however, limit the columns to be considered.

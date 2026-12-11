@@ -75,6 +75,16 @@ class UpgradeGeneratorTest < Rails::Generators::TestCase
     end
   end
 
+  test "should add merge metadata to audits table" do
+    load_schema 6
+
+    run_generator %w[upgrade]
+
+    assert_migration "db/migrate/add_merge_metadata_to_audits.rb" do |content|
+      assert_match(/add_column :audits, :merge_metadata, :text/, content)
+    end
+  end
+
   test "should add 'version' to auditable_index" do
     load_schema 6
 

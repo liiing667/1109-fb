@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require "set"
+require "json"
+require_relative "history"
 
 module Audited
   # Audit saves the changes to ActiveRecord models.  It has the following attributes:
@@ -40,6 +42,9 @@ module Audited
   end
 
   class Audit < ::ActiveRecord::Base
+    COMBINED_AUDIT_NOTICE = "This audit is the result of multiple audits being combined."
+    MERGE_METADATA_COLUMN = "merge_metadata"
+
     belongs_to :auditable, polymorphic: true
     belongs_to :user, polymorphic: true
     belongs_to :associated, polymorphic: true
@@ -85,6 +90,30 @@ module Audited
         attrs[attr] = (action == "update") ? values.last : values
       end
     end
+
+    # Returns the value saved by this audit at its own revision.  Unlike
+    # +new_attributes+, this understands a combined audit whose merged hash can
+    # contain both update pairs and plain snapshots from the original create
+    # or destroy audit.
+    def effective_new_attributes
+      metadata = self.class.merge_metadata(self)
+      entry_kinds = metadata["entries"] || {}
+
+      (audited_changes || {}).each_with_object({}.with_indifferent_access) do |(attr, values), attrs|
+        kind = entry_kinds[attr.to_s] || infer_change_kind(values)
+        attrs[attr] = if kind == "change" && change_pair?(values)
+                        values.last
+                      else
+                        values
+                      end
+      end
+    end
+
+    def history_preview(options = {})
+      Audited::History.preview(options.merge(audit: self))
+    end
+    alias_method :historical_preview, :history_preview
+    alias_method :preview, :history_preview
 
     # Returns a hash of the changed attributes with the old values
     def old_attributes
@@ -148,9 +177,36 @@ module Audited
     # @private
     def self.reconstruct_attributes(audits)
       audits.each_with_object({}) do |audit, all|
-        all.merge!(audit.new_attributes)
+        all.merge!(audit.effective_new_attributes)
         all[:audit_version] = audit.version
       end
+    end
+
+    def self.merge_metadata(audit)
+      return {} unless audit.class.column_names.include?(MERGE_METADATA_COLUMN)
+      return {} unless audit.has_attribute?(MERGE_METADATA_COLUMN)
+
+      raw = audit.read_attribute(MERGE_METADATA_COLUMN)
+      return {} if raw.blank?
+      return raw if raw.is_a?(Hash)
+
+      JSON.parse(raw)
+    rescue JSON::ParserError
+      {}
+    end
+
+    def self.dump_merge_metadata(metadata)
+      JSON.generate(metadata)
+    end
+
+    private
+
+    def infer_change_kind(values)
+      action.to_s == "update" && change_pair?(values) ? "change" : "snapshot"
+    end
+
+    def change_pair?(values)
+      values.is_a?(Array) && values.length == 2
     end
 
     # @private
