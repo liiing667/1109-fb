@@ -22,13 +22,13 @@ module Enumerize
         scope_name = options[:scope] == true ? "with_#{name}" : options[:scope]
 
         define_singleton_method scope_name do |*values|
-          values = enumerized_attributes[name].find_values(*values).map(&:value)
+          values = enumerized_attributes[name].find_values_for_assignment(*values).map(&:value)
           self.in(name => values)
         end
 
         if options[:scope] == true
           define_singleton_method "without_#{name}" do |*values|
-            values = enumerized_attributes[name].find_values(*values).map(&:value)
+            values = enumerized_attributes[name].find_values_for_assignment(*values).map(&:value)
             not_in(name => values)
           end
         end

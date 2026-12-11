@@ -28,9 +28,9 @@ module Enumerize
           next if value.blank?
 
           if attr.kind_of? Multiple
-            errors.add attr.name, "is invalid" unless value.respond_to?(:all?) && value.all? { |v| v.blank? || attr.find_value(v) }
+            errors.add attr.name, "is invalid" unless value.respond_to?(:all?) && value.all? { |v| v.blank? || attr.find_value_for_assignment(v) }
           else
-            errors.add attr.name, "is not included in the list" unless attr.find_value(value)
+            errors.add attr.name, "is not included in the list" unless attr.find_value_for_assignment(value)
           end
         end
       end

@@ -87,7 +87,7 @@ module Enumerize
         if updates.is_a?(Hash)
           enumerized_attributes.each do |attr|
             next if updates[attr.name].blank? || attr.kind_of?(Enumerize::Multiple)
-            enumerize_value = attr.find_value(updates[attr.name])
+            enumerize_value = attr.find_value_for_assignment(updates[attr.name])
             updates[attr.name] = enumerize_value && enumerize_value.value
           end
         end
@@ -105,22 +105,32 @@ module Enumerize
       end
 
       def serialize(value)
-        v = @attr.find_value(value)
+        v = @attr.find_value_for_assignment(value)
         return value unless v
 
         v.value
+      end
+
+      def deserialize(value)
+        return nil if value.nil?
+
+        # Columns are read through the physical-value namespace so legacy
+        # integer rows and numeric-looking public names can never be confused.
+        @attr.find_value_by_physical_value(value)
       end
 
       def cast(value)
         return value if @subtype.is_a?(Type)
         return value if value.is_a?(::Enumerize::Value)
 
-        # First try to find the enumerize value directly
-        enumerize_value = @attr.find_value(value)
-        return enumerize_value if enumerize_value
+        subtype_value = @subtype.cast(value)
 
-        # If not found, delegate to subtype then try to find value
-        @attr.find_value(@subtype.cast(value))
+        # Values coming back from the database are already coerced by the
+        # subtype (e.g. string "1" -> integer 1). Resolve the coerced value
+        # through the physical namespace first so legacy rows are never
+        # mistaken for numeric-looking public names.
+        @attr.find_value_by_physical_value(subtype_value) ||
+          @attr.find_value_for_assignment(subtype_value)
       end
 
       def as_json(options = nil)

@@ -1,3 +1,9 @@
+## Unreleased
+
+### bug fix
+
+* Separate the public-name and persisted-physical-value lookup namespaces on `Enumerize::Attribute`. A single flattened hash previously let a numeric-looking public string name (e.g. `"2"`) shadow another state's legacy physical integer (e.g. `2`), so integer-backed legacy rows and rows written through the new name resolved to different states during a compatibility release. Reads now resolve through the physical-value namespace (`find_value_by_physical_value`), while assignments/scopes use type-aware resolution (`find_value_for_assignment`): an `Integer` token is treated strictly as a legacy physical code and a `String`/`Symbol` token as a public name. No table backfill is required.
+
 ## 3.0.0 (August 4, 2026)
 
 ### bug fix

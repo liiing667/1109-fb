@@ -18,8 +18,15 @@ module Enumerize
       value_class = options.fetch(:value_class, Value)
       @values = Array(options[:in]).map { |v| value_class.new(self, *v).freeze }
 
-      @value_hash = Hash[@values.map { |v| [v.value.to_s, v] }]
-      @value_hash.merge! Hash[@values.map { |v| [v.to_s, v] }]
+      # Public names and persisted physical values live in two distinct
+      # namespaces. Keeping them in a single hash made a public name that
+      # happens to look like another value's physical representation (e.g. a
+      # numeric string name next to integer-backed legacy rows) silently
+      # shadow the physical value. Rows written with the old integer and rows
+      # written through the new name then resolved to different states even
+      # though they shared the same column.
+      @value_hash = Hash[@values.map { |v| [v.to_s, v] }]
+      @physical_value_hash = Hash[@values.map { |v| [v.value.to_s, v] }]
 
       if options[:default]
         @default_value = find_default_value(options[:default])
@@ -33,16 +40,57 @@ module Enumerize
       if value.respond_to?(:call)
         value
       else
-        find_value(value)
+        find_value_for_assignment(value)
       end
     end
 
     def find_value(value)
+      return nil if value.nil?
+
+      # Physical values are the authoritative representation persisted in the
+      # database. Resolve them first so legacy integer rows keep mapping to the
+      # same enumerized value regardless of which (possibly numeric-looking)
+      # public names are declared in the compatibility release.
+      physical = @physical_value_hash[value.to_s]
+      physical || @value_hash[value.to_s]
+    end
+
+    # Lookup restricted to the public name namespace. This is the lookup used
+    # when coercing user/form input, where an ambiguous token must not be
+    # reinterpreted as a legacy physical value.
+    def find_value_by_name(value)
       @value_hash[value.to_s] unless value.nil?
+    end
+
+    # Lookup restricted to the persisted physical value namespace. Reading
+    # columns back from the database always goes through this path so numeric
+    # public names can never hijack legacy integer data.
+    def find_value_by_physical_value(value)
+      @physical_value_hash[value.to_s] unless value.nil?
+    end
+
+    # Resolution for assignments and form/query params: the public name
+    # namespace is authoritative for string/symbol input (form params, JSON,
+    # the new public API), while a real Integer token is treated strictly as a
+    # legacy physical code. This is what keeps a numeric-looking public name
+    # ("2") from hijacking an old integer write (2) when the column is an
+    # integer column.
+    def find_value_for_assignment(value)
+      return nil if value.nil?
+
+      if value.is_a?(Integer)
+        @physical_value_hash[value.to_s]
+      else
+        @value_hash[value.to_s] || @physical_value_hash[value.to_s]
+      end
     end
 
     def find_values(*values)
       values.map { |value| find_value(value) }.compact
+    end
+
+    def find_values_for_assignment(*values)
+      values.map { |value| find_value_for_assignment(value) }.compact
     end
 
     def each_value
@@ -92,12 +140,12 @@ module Enumerize
       mod.module_eval <<-RUBY, __FILE__, __LINE__ + 1
         def #{name}
           if defined?(super)
-            self.class.enumerized_attributes[:#{name}].find_value(super)
+            self.class.enumerized_attributes[:#{name}].find_value_by_physical_value(super)
           elsif respond_to?(:read_attribute)
-            self.class.enumerized_attributes[:#{name}].find_value(read_attribute(:#{name}))
+            self.class.enumerized_attributes[:#{name}].find_value_by_physical_value(read_attribute(:#{name}))
           else
             if defined?(@#{name})
-              self.class.enumerized_attributes[:#{name}].find_value(@#{name})
+              self.class.enumerized_attributes[:#{name}].find_value_by_physical_value(@#{name})
             else
               @#{name} = nil
             end
@@ -105,7 +153,7 @@ module Enumerize
         end
 
         def #{name}=(new_value)
-          allowed_value_or_nil = self.class.enumerized_attributes[:#{name}].find_value(new_value)
+          allowed_value_or_nil = self.class.enumerized_attributes[:#{name}].find_value_for_assignment(new_value)
           allowed_value_or_nil = allowed_value_or_nil.value unless allowed_value_or_nil.nil?
 
           if defined?(super)
@@ -156,12 +204,12 @@ module Enumerize
         def #{name}
           unless defined?(@_#{name}_enumerized_set)
             if defined?(super)
-              self.#{name} = super
+              @_#{name}_enumerized_set = Enumerize::Set.from_persisted(self, self.class.enumerized_attributes[:#{name}], super)
             elsif respond_to?(:read_attribute)
-              self.#{name} = read_attribute(:#{name})
+              @_#{name}_enumerized_set = Enumerize::Set.from_persisted(self, self.class.enumerized_attributes[:#{name}], read_attribute(:#{name}))
             else
               if defined?(@#{name})
-                self.#{name} = @#{name}
+                @_#{name}_enumerized_set = Enumerize::Set.from_persisted(self, self.class.enumerized_attributes[:#{name}], @#{name})
               else
                 self.#{name} = []
               end

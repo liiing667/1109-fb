@@ -10,7 +10,7 @@ module Enumerize
         klass = record.to_model.class
 
         if klass.respond_to?(:enumerized_attributes) && (attr = klass.enumerized_attributes[name])
-          value = attr.find_value(value).try(:value)
+          value = attr.find_value_for_assignment(value).try(:value)
         end
 
         super(record, name, value)

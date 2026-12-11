@@ -35,19 +35,19 @@ module Enumerize
       end
 
       def serialize(value)
-        v = @attr.find_value(value)
+        v = @attr.find_value_for_assignment(value)
         v && v.value
       end
 
       def deserialize(value)
         return nil if value.nil?
 
-        # Use find_values for arrays on multiple: true attributes
-        # Otherwise use find_value for single values
+        # Persisted columns are read through the physical-value namespace.
+        # Arrays are only produced for multiple: true attributes.
         if value.is_a?(Array) && @attr.arguments[:multiple]
-          @attr.find_values(*value)
+          value.map { |v| @attr.find_value_by_physical_value(v) }.compact
         else
-          @attr.find_value(value)
+          @attr.find_value_by_physical_value(value)
         end
       end
 
@@ -57,12 +57,12 @@ module Enumerize
           return super
         when Array
           if @attr.arguments[:multiple]
-            found = @attr.find_values(*value)
+            found = @attr.find_values_for_assignment(*value)
             return found.presence || super
           end
         end
 
-        @attr.find_value(value) || value
+        @attr.find_value_for_assignment(value) || value
       end
     end
   end
