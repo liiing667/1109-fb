@@ -139,6 +139,17 @@ decreasing it, or speed up exports by increasing it.
 Can be overridden on a ``Resource`` class by setting the ``chunk_size`` class
 attribute.
 
+``IMPORT_EXPORT_EXPORT_PAGE_SIZE``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Optional positive integer used as the page size for snapshot-consistent paged
+exports (:meth:`~import_export.resources.Resource.export_snapshot` and
+:meth:`~import_export.resources.Resource.export_pages`).  It also enables
+streamed text exports in the Admin.  When unset, paged exports use the
+resource's ``export_page_size`` option and then fall back to
+``IMPORT_EXPORT_CHUNK_SIZE``.  Regular
+:meth:`~import_export.resources.Resource.export` output is unchanged.
+
 .. _import_export_preview_page_size:
 
 ``IMPORT_EXPORT_PREVIEW_PAGE_SIZE``

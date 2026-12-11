@@ -15,7 +15,12 @@ from django.db import NotSupportedError
 from django.db.models import Exists, OuterRef, QuerySet
 from django.db.models.query import ModelIterable
 from django.forms import MultipleHiddenInput
-from django.http import HttpResponse, HttpResponseRedirect, QueryDict
+from django.http import (
+    HttpResponse,
+    HttpResponseRedirect,
+    QueryDict,
+    StreamingHttpResponse,
+)
 from django.shortcuts import render
 from django.template import TemplateDoesNotExist
 from django.template.loader import get_template
@@ -1300,6 +1305,15 @@ class ExportMixin(BaseExportMixin, ImportExportMixinBase):
         ``FieldError`` (issue #1723) - the error is added to ``messages``
         and the caller decides which page to render.
         """
+        page_size = self.get_export_page_size()
+        if page_size is not None and not file_format.is_binary():
+            return self._do_paged_file_export(
+                file_format,
+                request,
+                queryset,
+                export_form=export_form,
+                page_size=page_size,
+            )
         try:
             export_data = self.get_export_data(
                 file_format,
@@ -1317,6 +1331,64 @@ class ExportMixin(BaseExportMixin, ImportExportMixinBase):
             self.get_export_filename(request, queryset, file_format),
         )
         post_export.send(sender=None, model=self.model)
+        return response
+
+    def _do_paged_file_export(
+        self, file_format, request, queryset, export_form=None, page_size=None
+    ):
+        """
+        Stream a text export as snapshot-consistent pages.
+
+        The response advertises the snapshot id, row count and page count up
+        front.  The ``post_export`` signal is sent only after the final page
+        has been produced; a client disconnect aborts the snapshot and never
+        looks like a completed export.
+        """
+        if page_size is None:
+            page_size = self.get_export_page_size()
+        export_class = self.choose_export_resource_class(export_form, request)
+        resource_kwargs = self.get_export_resource_kwargs(
+            request, export_form=export_form
+        )
+        resource = export_class(**resource_kwargs)
+        export_fields = self.get_export_resource_fields_from_form(export_form)
+        snapshot = resource.export_snapshot(
+            queryset,
+            page_size=page_size,
+            export_fields=export_fields,
+            encoding=self.to_encoding,
+            export_form=export_form,
+        )
+
+        def stream():
+            finished = False
+            try:
+                for index, page in enumerate(snapshot.pages(), start=1):
+                    yield page.to_bytes(
+                        file_format, include_headers=index == 1
+                    )
+                snapshot.finish()
+                finished = True
+                post_export.send(sender=None, model=self.model)
+            finally:
+                if not finished:
+                    snapshot.abort()
+
+        content_type = file_format.get_content_type()
+        response = StreamingHttpResponse(
+            stream(), content_type=content_type
+        )
+        response["Content-Disposition"] = 'attachment; filename="{}"'.format(
+            self.get_export_filename(request, queryset, file_format),
+        )
+        response["X-Export-Snapshot"] = snapshot.snapshot_id
+        response["X-Export-Row-Count"] = str(snapshot.total_rows)
+        response["X-Export-Total-Rows"] = str(snapshot.total_rows)
+        response["X-Export-Page-Count"] = str(snapshot.page_count)
+        response["X-Export-Page-Size"] = str(snapshot.page_size)
+        response["X-Export-Headers-Checksum"] = (
+            snapshot.manifest.headers_checksum
+        )
         return response
 
 

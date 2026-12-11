@@ -24,6 +24,18 @@ from django.utils.translation import gettext_lazy as _
 
 from . import exceptions, widgets
 from .declarative import DeclarativeMetaclass, ModelDeclarativeMetaclass
+from .exports import (
+    ExportAcknowledgement,
+    ExportArtifact,
+    ExportChunk,
+    ExportJob,
+    ExportManifest,
+    ExportPage,
+    ExportReceipt,
+    ExportSession,
+    ExportSnapshot,
+    PagedExport,
+)
 from .fields import Field
 from .results import Error, Result, RowResult
 from .utils import atomic_if_using_transaction, get_related_model
@@ -31,6 +43,20 @@ from .utils import atomic_if_using_transaction, get_related_model
 logger = logging.getLogger(__name__)
 # Set default logging handler to avoid "No handler found" warnings.
 logger.addHandler(logging.NullHandler())
+
+# Re-exported for callers which keep all resource imports in one place.
+_PAGED_EXPORT_API = (
+    ExportAcknowledgement,
+    ExportArtifact,
+    ExportChunk,
+    ExportJob,
+    ExportManifest,
+    ExportPage,
+    ExportReceipt,
+    ExportSession,
+    ExportSnapshot,
+    PagedExport,
+)
 
 
 def has_natural_foreign_key(model):
@@ -218,6 +244,35 @@ class Resource(metaclass=DeclarativeMetaclass):
             return getattr(settings, "IMPORT_EXPORT_CHUNK_SIZE", 100)
         else:
             return self._meta.chunk_size
+
+    def get_export_page_size(self, page_size=None):
+        """
+        Return the page size used by the paged export APIs.
+
+        The explicit ``page_size`` argument wins, followed by the resource's
+        ``Meta.export_page_size``, the ``IMPORT_EXPORT_EXPORT_PAGE_SIZE``
+        setting and finally ``get_chunk_size()``.
+        """
+        if page_size is None:
+            page_size = getattr(self._meta, "export_page_size", None)
+        if page_size is None:
+            for setting_name in (
+                "IMPORT_EXPORT_EXPORT_PAGE_SIZE",
+                "IMPORT_EXPORT_PAGE_SIZE",
+                "IMPORT_EXPORT_EXPORT_CHUNK_SIZE",
+            ):
+                page_size = getattr(settings, setting_name, None)
+                if page_size is not None:
+                    break
+        if page_size is None:
+            page_size = self.get_chunk_size()
+        if (
+            isinstance(page_size, bool)
+            or not isinstance(page_size, int)
+            or page_size < 1
+        ):
+            raise ValueError("export page_size must be a positive integer")
+        return page_size
 
     def get_field_name(self, field):
         """
@@ -1284,6 +1339,26 @@ class Resource(metaclass=DeclarativeMetaclass):
 
         :returns: A ``tablib.Dataset``.
         """
+        snapshot_requested = kwargs.pop("snapshot", False)
+        page_size = kwargs.pop("page_size", None)
+        if snapshot_requested or page_size is not None:
+            export_fields = kwargs.get("export_fields")
+            snapshot_kwargs = dict(kwargs)
+            snapshot_kwargs.pop("export_fields", None)
+            snapshot = ExportSnapshot(
+                self,
+                queryset,
+                page_size=page_size,
+                export_fields=export_fields,
+                **snapshot_kwargs,
+            )
+            dataset = tablib.Dataset(headers=list(snapshot.headers))
+            for page in snapshot.pages():
+                for row in page.rows:
+                    dataset.append(row)
+            self.after_export(snapshot.queryset, dataset, **kwargs)
+            return dataset
+
         self.before_export(queryset, **kwargs)
 
         if queryset is None:
@@ -1300,6 +1375,96 @@ class Resource(metaclass=DeclarativeMetaclass):
         self.after_export(queryset, dataset, **kwargs)
 
         return dataset
+
+    def export_snapshot(self, queryset=None, page_size=None, **kwargs):
+        """
+        Capture an export once and return a resumable, paged view of it.
+
+        Unlike :meth:`export`, which returns a full ``tablib.Dataset``, this
+        returns an :class:`~import_export.exports.ExportSnapshot`.  All rows and
+        the manifest (headers, total row count and page count) are captured in
+        the same pass, so a later database change cannot make a later page
+        disagree with the file header.
+
+        :param queryset: The queryset for export (optional).
+        :param page_size: Number of rows per page.  Defaults to
+            :attr:`~import_export.options.ResourceOptions.export_page_size`,
+            then ``IMPORT_EXPORT_EXPORT_PAGE_SIZE``, then ``chunk_size``.
+        """
+        export_fields = kwargs.pop("export_fields", None)
+        return ExportSnapshot(
+            self,
+            queryset,
+            page_size=page_size,
+            export_fields=export_fields,
+            **kwargs,
+        )
+
+    # common names for the same capture operation
+    create_export_snapshot = export_snapshot
+    new_export_snapshot = export_snapshot
+    start_export = export_snapshot
+    export_artifact = export_snapshot
+    paginated_export = export_snapshot
+
+    def export_pages(self, queryset=None, page_size=None, **kwargs):
+        """
+        Yield :class:`~import_export.exports.ExportPage` objects in order.
+
+        The snapshot is completed automatically only when the generator is
+        exhausted.  Closing the consumer early aborts the snapshot, leaving it
+        explicitly partial.
+        """
+        snapshot = self.export_snapshot(
+            queryset, page_size=page_size, **kwargs
+        )
+        try:
+            for page in snapshot.pages():
+                yield page
+        except GeneratorExit:
+            snapshot.abort()
+            raise
+        except Exception:
+            snapshot.abort()
+            raise
+        else:
+            snapshot.finish()
+        finally:
+            if snapshot.status == "ready":
+                snapshot.close()
+
+    iter_export = export_pages
+    iter_export_pages = export_pages
+    export_to_pages = export_pages
+    export_chunks = export_pages
+    iter_export_chunks = export_pages
+
+    def export_page(self, page, queryset=None, page_size=None, **kwargs):
+        """
+        Return a single page (one-based) from a freshly captured snapshot.
+
+        Prefer :meth:`export_snapshot` when more than one page is needed: every
+        call to this method creates an independent snapshot.
+        """
+        snapshot = self.export_snapshot(
+            queryset, page_size=page_size, **kwargs
+        )
+        try:
+            return snapshot.get_page(page)
+        finally:
+            snapshot.abort()
+
+    get_export_page = export_page
+
+    def get_export_manifest(self, queryset=None, page_size=None, **kwargs):
+        """Return the immutable manifest for a captured export."""
+        snapshot = self.export_snapshot(
+            queryset, page_size=page_size, **kwargs
+        )
+        try:
+            return snapshot.manifest
+        finally:
+            snapshot.abort()
 
     def _select_field(self, target_field_name):
         # select field from fields based on either declared name or column name

@@ -16,6 +16,30 @@ class WidgetError(ImportExportError):
     pass
 
 
+class ExportError(ImportExportError):
+    """Base class for errors raised by paged exports."""
+
+    pass
+
+
+class ExportSequenceError(ExportError):
+    """Raised when export pages are missing, duplicated or out of order."""
+
+    pass
+
+
+class ExportIntegrityError(ExportError):
+    """Raised when exported data or metadata fails verification."""
+
+    pass
+
+
+class IncompleteExportError(ExportError):
+    """Raised when a partial export is treated as a complete artifact."""
+
+    pass
+
+
 class ImportError(ImportExportError):
     def __init__(self, error, number=None, row=None):
         """A wrapper for errors thrown from the import process.

@@ -1,6 +1,7 @@
 import logging
 
 from django.conf import settings
+from django.core.exceptions import ImproperlyConfigured
 from django.utils.timezone import now
 
 from . import constants
@@ -126,6 +127,10 @@ class BaseImportMixin(BaseImportExportMixin):
 class BaseExportMixin(BaseImportExportMixin):
     model = None
 
+    #: Optional page size for snapshot-consistent paged exports.  ``None``
+    #: keeps the historical single-response export behaviour.
+    export_page_size = None
+
     #: If enabled, the export workflow skips the export form and
     #: exports the data directly.
     #: See :ref:`import_export_skip_admin_export_ui`.
@@ -141,6 +146,34 @@ class BaseExportMixin(BaseImportExportMixin):
         Returns available export formats.
         """
         return [f for f in self.export_formats if f().can_export()]
+
+    def get_export_page_size(self):
+        """
+        Return the configured page size for paged exports.
+
+        Defaults to the ``export_page_size`` attribute, then
+        ``IMPORT_EXPORT_EXPORT_PAGE_SIZE``.  ``None`` means paged exports are
+        not enabled.
+        """
+        page_size = self.export_page_size
+        if page_size is None:
+            for setting_name in (
+                "IMPORT_EXPORT_EXPORT_PAGE_SIZE",
+                "IMPORT_EXPORT_PAGE_SIZE",
+                "IMPORT_EXPORT_EXPORT_CHUNK_SIZE",
+            ):
+                page_size = getattr(settings, setting_name, None)
+                if page_size is not None:
+                    break
+        if page_size is not None and (
+            isinstance(page_size, bool)
+            or not isinstance(page_size, int)
+            or page_size < 1
+        ):
+            raise ImproperlyConfigured(
+                "export_page_size must be a positive integer or None"
+            )
+        return page_size
 
     def get_export_resource_classes(self, request):
         """

@@ -960,6 +960,48 @@ the import logic centralized and maintainable.
 
 Data manipulation on export
 ===========================
+
+Snapshot-consistent paged exports
+---------------------------------
+
+For large exports, or for downloads which may be resumed, use
+:meth:`~import_export.resources.Resource.export_snapshot` instead of
+:meth:`~import_export.resources.Resource.export`.  The snapshot captures the
+headers, the total row count and the exported rows from one view of the data.
+Later changes to the database therefore cannot make a later page disagree with
+the file header::
+
+    resource = BookResource()
+    snapshot = resource.export_snapshot(Book.objects.all(), page_size=1000)
+
+    for page in snapshot.pages():
+        # page.rows is a complete page; page.token can be checked independently
+        send(page.to_bytes(csv_format))
+
+    receipt = snapshot.finish()
+    assert receipt.total_rows == snapshot.manifest.total_rows
+
+Pages must be requested in order.  Each page carries a token derived from the
+snapshot id, its index, the previous page token and a checksum of its rows.
+The receiver can accumulate pages in an
+:class:`~import_export.exports.ExportArtifact`; :meth:`~import_export.exports.ExportArtifact.finalize`
+returns a completion receipt only after every page and row has been received::
+
+    artifact = snapshot.new_artifact()
+    for page in snapshot.pages():
+        artifact.add_page(page)
+    receipt = artifact.finalize()
+
+If a client stops after a prefix, the snapshot is ``partial`` and
+``finalize()`` raises :class:`~import_export.exceptions.IncompleteExportError`.
+A prefix is never reported as a complete artifact.
+
+The paged APIs spool captured rows to a temporary file, so active memory is
+bounded by the page size (plus a small cache of delivered pages), not by the
+total number of exported rows.  The historical
+:meth:`~import_export.resources.Resource.export` API is unchanged and still
+returns a complete ``tablib.Dataset``.
+
 Accessing fields within ``JSONField`` or ``JSONObject``
 -------------------------------------------------------
 In the same way that it is possible to refer to the relationships of the model by defining a field with double underscore ``__``

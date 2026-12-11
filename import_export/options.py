@@ -100,6 +100,16 @@ class ResourceOptions:
     if prefetch_related is used, the per_page attribute of Paginator.
     """
 
+    export_page_size = None
+    """
+    Controls the number of rows in each page produced by the paged export
+    APIs (:meth:`~import_export.resources.Resource.export_snapshot` and
+    :meth:`~import_export.resources.Resource.export_pages`).
+
+    When unset, ``settings.IMPORT_EXPORT_EXPORT_PAGE_SIZE`` is used, falling
+    back to :attr:`~import_export.options.ResourceOptions.chunk_size`.
+    """
+
     skip_diff = False
     """
     Controls whether or not an instance should be diffed following import.
