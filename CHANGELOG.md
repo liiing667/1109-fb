@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 - ...
 
+### Added
+
+- Add `FastJsonapi::RelationshipState` and `FastJsonapi::RelationshipStateReader` for explicit `unknown`, confirmed `empty`, `loaded` and `partial` relationship states. State-aware relationships emit `load_state` metadata and only serialize ready records, while ordinary array relationships retain their existing output.
+
 ## [2.2.0] - 2021-03-11
 
 ### Added

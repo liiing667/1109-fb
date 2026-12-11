@@ -344,6 +344,58 @@ class MovieSerializer
 end
 ```
 
+#### Relationship Loading States
+
+A plain empty array means that the backend has confirmed there are no related
+records. It cannot distinguish that case from a relationship which has not been
+queried yet or a collection whose records are only partially ready. Return a
+`FastJsonapi::RelationshipState` from a relationship block or object method to
+make the state explicit without emitting placeholder records:
+
+```ruby
+has_many :attachments, serializer: AttachmentSerializer do |material|
+  case material.attachment_load_state
+  when :unknown
+    FastJsonapi::RelationshipState.unknown(backend: 'attachment-index-pending')
+  when :empty
+    FastJsonapi::RelationshipState.empty
+  when :partial
+    FastJsonapi::RelationshipState.partial(
+      material.ready_attachments,
+      material.pending_attachment_ids
+    )
+  else
+    FastJsonapi::RelationshipState.loaded(material.attachments)
+  end
+end
+```
+
+The serializer emits confirmed identifiers in `data`, adds a `load_state`
+relationship meta value, and only includes records that are actually ready.
+For `:unknown`, relationship `data` is omitted. For `:partial`, `pending_ids`
+are reported in meta but are not turned into resources or `included` entries.
+Ordinary arrays keep the previous output shape, so existing serializers remain
+compatible.
+
+`FastJsonapi::RelationshipStateReader` reconciles the relationship references,
+included details and state meta from a serialized document:
+
+```ruby
+snapshot = FastJsonapi::RelationshipStateReader
+  .new(serializer.serializable_hash.as_json)
+  .read(material.id, :attachments)
+
+snapshot.state       # :unknown, :empty, :loaded, :partial or :references
+snapshot.references  # confirmed resource identifiers
+snapshot.details     # matching records from top-level `included`
+snapshot.meta        # relationship metadata
+```
+
+Relationship identifier data is normally derived from the parent's `*_ids`
+method when possible, so serializing a document without `include` does not load
+the related detail serializer. Detail loading and output size stay proportional
+to the records that are actually returned.
+
 ### Compound Document
 
 Support for top-level and nested included associations through `options[:include]`.

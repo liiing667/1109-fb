@@ -1,3 +1,5 @@
+require_relative 'relationship_state'
+
 module FastJsonapi
   class Relationship
     attr_reader :owner, :key, :name, :id_method_name, :record_type, :object_method_name, :object_block, :serializer, :relationship_type, :cached, :polymorphic, :conditional_proc, :transform_method, :links, :meta, :lazy_load_data
@@ -45,7 +47,20 @@ module FastJsonapi
         empty_case = relationship_type == :has_many ? [] : nil
 
         output_hash[key] = {}
-        output_hash[key][:data] = ids_hash_from_record_and_relationship(record, serialization_params) || empty_case unless lazy_load_data && !included
+
+        unless lazy_load_data && !included
+          data, state = relationship_data(record, serialization_params)
+
+          if state&.state == RelationshipState::UNKNOWN
+            # Unknown means the backend has not confirmed the association.
+            # Omitting `data` avoids presenting a guessed empty collection.
+            output_hash[key].delete(:data)
+          else
+            output_hash[key][:data] = data || empty_case
+          end
+
+          add_state_meta_hash(output_hash[key], state) if state
+        end
 
         add_meta_hash(record, serialization_params, output_hash) if meta.present?
         add_links_hash(record, serialization_params, output_hash) if links.present?
@@ -56,6 +71,21 @@ module FastJsonapi
       return FastJsonapi.call_proc(object_block, record, params) unless object_block.nil?
 
       record.send(object_method_name)
+    end
+
+    def relationship_data(record, params)
+      initialize_static_serializer unless @initialized_static_serializer
+
+      # The common `has_many :actors` case derives ids from `actor_ids` and
+      # must not materialize the full association merely to emit identifiers.
+      if object_block.nil? && @static_record_type
+        return [ids_hash(fetch_id(record, params), @static_record_type), nil]
+      end
+
+      associated_object = fetch_associated_object(record, params)
+      state = RelationshipState.coerce(associated_object)
+      data = ids_hash_from_associated_object(associated_object, params) if associated_object
+      [data, state]
     end
 
     def include_relationship?(record, serialization_params)
@@ -105,15 +135,19 @@ module FastJsonapi
 
       return ids_hash(fetch_id(record, params), @static_record_type) if @static_record_type
 
-      return unless associated_object = fetch_associated_object(record, params)
+      relationship_data(record, params).first
+    end
 
-      if associated_object.respond_to? :map
+    def ids_hash_from_associated_object(associated_object, params = {})
+      return unless associated_object
+
+      if associated_object.respond_to?(:map)
         return associated_object.map do |object|
-          id_hash_from_record object, params
+          id_hash_from_record(object, params)
         end
       end
 
-      id_hash_from_record associated_object, params
+      id_hash_from_record(associated_object, params)
     end
 
     def id_hash_from_record(record, params)
@@ -156,11 +190,21 @@ module FastJsonapi
     end
 
     def add_meta_hash(record, params, output_hash)
-      output_hash[key][:meta] = if meta.is_a?(Proc)
-                                  FastJsonapi.call_proc(meta, record, params)
-                                else
-                                  meta
-                                end
+      meta_hash = if meta.is_a?(Proc)
+                    FastJsonapi.call_proc(meta, record, params)
+                  else
+                    meta
+                  end
+      existing_meta = output_hash[key][:meta]
+      output_hash[key][:meta] = if existing_meta.is_a?(Hash) && meta_hash.is_a?(Hash)
+                                   existing_meta.merge(meta_hash)
+                                 else
+                                   meta_hash
+                                 end
+    end
+
+    def add_state_meta_hash(relationship_hash, state)
+      relationship_hash[:meta] = (relationship_hash[:meta] || {}).merge(state.state_meta)
     end
 
     def run_key_transform(input)
