@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'timeout'
 require 'blueprinter/view_collection'
 
 describe 'ViewCollection' do
@@ -233,6 +234,190 @@ describe 'ViewCollection' do
       fields_after = view_collection.fields_for(:view)
       expect(fields_after).not_to include(default_field)
       expect(fields_after).to include(view_field)
+    end
+  end
+
+  describe 'circular includes' do
+    # shared: :a -> :b -> :a (the two declarations that actually form the cycle)
+    let(:view_a) { view_collection[:a] }
+    let(:view_b) { view_collection[:b] }
+    let(:view_c) { view_collection[:c] }
+
+    before do
+      view_a << MockField.new(:field_a)
+      view_b << MockField.new(:field_b)
+      view_c << MockField.new(:field_c)
+      view_a.include_view(:b)
+      view_b.include_view(:a)
+    end
+
+    it 'raises CircularInclude with the full chain when a cyclic view is compiled' do
+      expect { view_collection.fields_for(:a) }.to raise_error(
+        Blueprinter::Errors::CircularInclude,
+        'Circular include_view dependency detected: :a -> :b -> :a'
+      )
+    end
+
+    it 'names the cycle starting from the view requested for render' do
+      expect { view_collection.fields_for(:b) }.to raise_error(
+        Blueprinter::Errors::CircularInclude,
+        'Circular include_view dependency detected: :b -> :a -> :b'
+      )
+    end
+
+    it 'raises the same error when reading transformers' do
+      expect { view_collection.transformers(:a) }.to raise_error(Blueprinter::Errors::CircularInclude)
+    end
+
+    it 'keeps an unrelated view in the same collection renderable' do
+      expect { view_collection.fields_for(:a) }.to raise_error(Blueprinter::Errors::CircularInclude)
+
+      expect(view_collection.fields_for(:c).map(&:name)).to eq([:default_field, :view_field, :field_c])
+    end
+
+    it 'keeps the default view renderable' do
+      expect { view_collection.fields_for(:a) }.to raise_error(Blueprinter::Errors::CircularInclude)
+
+      expect(view_collection.fields_for(:default).map(&:name)).to eq([:default_field])
+    end
+
+    it 'recovers after the include that closes the cycle is removed' do
+      expect { view_collection.fields_for(:a) }.to raise_error(Blueprinter::Errors::CircularInclude)
+
+      view_b.included_view_names.delete(:a)
+      view_collection.invalidate_cache!
+
+      expect(view_collection.fields_for(:a).map(&:name)).to eq([:default_field, :field_a, :field_b])
+      expect(view_collection.fields_for(:b).map(&:name)).to eq([:default_field, :field_b])
+    end
+
+    it 'detects an indirect cycle introduced through a shared view' do
+      view_c.include_view(:a)
+
+      expect { view_collection.fields_for(:c) }.to raise_error(
+        Blueprinter::Errors::CircularInclude,
+        'Circular include_view dependency detected: :a -> :b -> :a'
+      )
+    end
+
+    it 'treats a view including itself as a cycle' do
+      view_c.include_view(:c)
+
+      expect { view_collection.fields_for(:c) }.to raise_error(
+        Blueprinter::Errors::CircularInclude,
+        'Circular include_view dependency detected: :c -> :c'
+      )
+    end
+
+    it 'traverses a wide acyclic inclusion graph without re-expanding shared views per path' do
+      # :leaf is shared by :left and :right; :root includes both. Count how often the shared leaf's
+      # field set is built while compiling :root. A memoized hit returns a copy instead of re-expanding.
+      counted_collection = Class.new(Blueprinter::ViewCollection) do
+        attr_reader :leaf_builds
+
+        def initialize
+          super
+          @leaf_builds = 0
+        end
+
+        private
+
+        def build_sortable_fields(view_name)
+          @leaf_builds += 1 if view_name == :leaf
+          super
+        end
+      end.new
+
+      leaf = counted_collection[:leaf]
+      left = counted_collection[:left]
+      right = counted_collection[:right]
+      root = counted_collection[:root]
+      leaf << MockField.new(:field_leaf)
+      left.include_view(:leaf)
+      right.include_view(:leaf)
+      root.include_view(:left)
+      root.include_view(:right)
+
+      expect(counted_collection.fields_for(:root).map(&:name)).to include(:field_leaf)
+      expect(counted_collection.leaf_builds).to eq(1)
+    end
+
+    it 'keeps memoized field sets independent between the views that share them' do
+      acyclic = Blueprinter::ViewCollection.new
+      leaf = acyclic[:leaf]
+      left = acyclic[:left]
+      right = acyclic[:right]
+      root = acyclic[:root]
+      leaf << MockField.new(:field_leaf)
+      left.include_view(:leaf)
+      right.include_view(:leaf)
+      root.include_view(:left)
+      root.include_view(:right)
+
+      expect(acyclic.fields_for(:left).map(&:name)).to include(:field_leaf)
+      expect(acyclic.fields_for(:right).map(&:name)).to include(:field_leaf)
+      expect(acyclic.fields_for(:root).map(&:name)).to include(:field_leaf)
+
+      # Excluding the shared field on :left applies to :left and views that include it, but not to :right,
+      # which includes :leaf through its own branch.
+      left.exclude_field(:field_leaf)
+      acyclic.invalidate_cache!
+
+      expect(acyclic.fields_for(:left).map(&:name)).not_to include(:field_leaf)
+      expect(acyclic.fields_for(:right).map(&:name)).to include(:field_leaf)
+      expect(acyclic.fields_for(:root).map(&:name)).not_to include(:field_leaf)
+    end
+
+    it 'shares one memoized include traversal across the fields and transformer compilations' do
+      acyclic = Blueprinter::ViewCollection.new
+      leaf = acyclic[:leaf]
+      left = acyclic[:left]
+      right = acyclic[:right]
+      root = acyclic[:root]
+      leaf << MockField.new(:field_leaf)
+      left.include_view(:leaf)
+      right.include_view(:leaf)
+      root.include_view(:left)
+      root.include_view(:right)
+
+      acyclic.fields_for(:root)
+      acyclic.transformers(:root)
+
+      # Both compilations consult the same per-view traversal memos instead of walking the graph again.
+      expect(acyclic.instance_variable_get(:@include_order_cache).keys).to contain_exactly(
+        :root, :left, :right, :leaf
+      )
+      expect(acyclic.instance_variable_get(:@include_order_cache)[:root]).to eq(%i[leaf left right])
+    end
+
+    it 'compiles unrelated views concurrently without hanging a worker thread' do
+      ready = Queue.new
+      threads = 4.times.map do
+        Thread.new do
+          view_collection.fields_for(:c)
+          ready << true
+        end
+      end
+
+      Timeout.timeout(5) { 4.times { ready.pop } }
+      threads.each(&:join)
+    end
+
+    it 'raises from every concurrent request for the cyclic view instead of hanging' do
+      errors = Timeout.timeout(5) do
+        4.times.map do
+          Thread.new do
+            begin
+              view_collection.fields_for(:a)
+              nil
+            rescue Blueprinter::Errors::CircularInclude
+              Blueprinter::Errors::CircularInclude
+            end
+          end
+        end.map(&:value)
+      end
+
+      expect(errors).to all(eq(Blueprinter::Errors::CircularInclude))
     end
   end
 end

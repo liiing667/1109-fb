@@ -737,7 +737,6 @@ shared_examples 'Base::render' do
         end
       end
     end
-    let(:view_include_cycle_keys) {[:last_name, :description, :active, :foo]}
 
     subject { blueprint.render_as_hash(object_with_attributes, view: :expanded).keys }
 
@@ -779,9 +778,11 @@ shared_examples 'Base::render' do
     end
     context "Cycle" do
       let(:blueprint) { view_include_cycle }
-      it "falls over and dies" do
-        #should(eq(view_include_cycle_keys))
-        expect {should}.to raise_error(SystemStackError)
+      it "raises a CircularInclude error naming the full include chain" do
+        expect { should }.to raise_error(
+          Blueprinter::Errors::CircularInclude,
+          "Circular include_view dependency detected: :expanded -> :description -> :active -> :expanded"
+        )
       end
     end
 

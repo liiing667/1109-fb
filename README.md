@@ -164,6 +164,8 @@ end
 
 A view can include fields from another view by utilizing `include_view` and `include_views`.
 
+Includes must not form a cycle. If a view's includes loop back on themselves (including a view that includes itself), rendering or reflecting on that view raises `Blueprinter::Errors::CircularInclude` with a message naming every view in the loop, for example `Circular include_view dependency detected: :normal -> :extended -> :normal`. Views outside the cycle keep rendering normally.
+
 Usage:
 
 ```ruby

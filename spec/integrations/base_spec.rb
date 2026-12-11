@@ -843,4 +843,98 @@ describe '::Base' do
       expect(result.keys).to match_array([:id, :name, :description, :status])
     end
   end
+
+  describe 'cyclic include_view dependencies' do
+    let(:obj) { OpenStruct.new(id: 1, shared: 'shared', v1: 'one', v2: 'two', extra: 'extra') }
+
+    let(:blueprint) do
+      Class.new(Blueprinter::Base) do
+        identifier :id
+
+        view :shared do
+          field :shared
+        end
+
+        view :api_v1 do
+          field :v1
+          include_view :shared
+        end
+
+        view :api_v2 do
+          field :v2
+          include_view :shared
+        end
+
+        view :unrelated do
+          field :extra
+        end
+      end
+    end
+
+    it 'renders the two views that share common fields with their expected payloads' do
+      expect(blueprint.render_as_hash(obj, view: :api_v1)).to eq(id: 1, shared: 'shared', v1: 'one')
+      expect(blueprint.render_as_hash(obj, view: :api_v2)).to eq(id: 1, shared: 'shared', v2: 'two')
+    end
+
+    it 'renders an unrelated view without touching the cyclic views' do
+      expect(blueprint.render_as_hash(obj, view: :unrelated)).to eq(id: 1, extra: 'extra')
+    end
+
+    it 'exposes the shared fields through reflections without rendering' do
+      expect(blueprint.reflections[:api_v1].fields.keys).to match_array(%i[id shared v1])
+      expect(blueprint.reflections[:api_v2].fields.keys).to match_array(%i[id shared v2])
+    end
+
+    context 'when an added include closes a cycle between two views' do
+      let(:cyclic_blueprint) do
+        Class.new(Blueprinter::Base) do
+          identifier :id
+
+          view :shared do
+            field :shared
+            include_view :api_v1
+          end
+
+          view :api_v1 do
+            field :v1
+            include_view :shared
+          end
+
+          view :unrelated do
+            field :extra
+          end
+        end
+      end
+
+      it 'raises CircularInclude naming the two declarations that form the loop' do
+        expect { cyclic_blueprint.render_as_hash(obj, view: :api_v1) }.to raise_error(
+          Blueprinter::Errors::CircularInclude,
+          'Circular include_view dependency detected: :api_v1 -> :shared -> :api_v1'
+        )
+      end
+
+      it 'fails reflections only for the views on the cyclic include chain' do
+        expect { cyclic_blueprint.reflections[:api_v1].fields }.to raise_error(Blueprinter::Errors::CircularInclude)
+        expect(cyclic_blueprint.reflections[:unrelated].fields.keys).to eq(%i[id extra])
+      end
+
+      it 'keeps unrelated views rendering normally' do
+        expect { cyclic_blueprint.render_as_hash(obj, view: :api_v1) }.to raise_error(
+          Blueprinter::Errors::CircularInclude
+        )
+        expect(cyclic_blueprint.render_as_hash(obj, view: :unrelated)).to eq(id: 1, extra: 'extra')
+      end
+
+      it 'renders again once the include that closes the cycle is removed' do
+        expect { cyclic_blueprint.render_as_hash(obj, view: :api_v1) }.to raise_error(
+          Blueprinter::Errors::CircularInclude
+        )
+
+        cyclic_blueprint.view_collection[:shared].included_view_names.delete(:api_v1)
+        cyclic_blueprint.view_collection.invalidate_cache!
+
+        expect(cyclic_blueprint.render_as_hash(obj, view: :api_v1)).to eq(id: 1, shared: 'shared', v1: 'one')
+      end
+    end
+  end
 end

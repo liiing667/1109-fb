@@ -150,4 +150,43 @@ describe Blueprinter::Reflection do
     expect(assoc.blueprint).to eq part_blueprint
     expect(assoc.view).to eq :extended
   end
+
+  describe 'circular includes' do
+    let(:cyclic_blueprint) do
+      Class.new(Blueprinter::Base) do
+        identifier :id
+
+        view :shared do
+          field :shared
+          include_view :api_v1
+        end
+
+        view :api_v1 do
+          field :v1
+          include_view :shared
+        end
+
+        view :unrelated do
+          field :extra
+        end
+      end
+    end
+
+    it 'raises CircularInclude when reflecting on a view on the cyclic chain' do
+      expect { cyclic_blueprint.reflections[:api_v1].fields }.to raise_error(
+        Blueprinter::Errors::CircularInclude,
+        'Circular include_view dependency detected: :api_v1 -> :shared -> :api_v1'
+      )
+    end
+
+    it 'still reflects views that do not touch the cyclic chain' do
+      expect { cyclic_blueprint.reflections[:api_v1].fields }.to raise_error(Blueprinter::Errors::CircularInclude)
+
+      expect(cyclic_blueprint.reflections[:unrelated].fields.keys).to eq(%i[id extra])
+    end
+
+    it 'lists every view, including the cyclic ones, from the reflections hash itself' do
+      expect(cyclic_blueprint.reflections.keys).to include(:shared, :api_v1, :unrelated)
+    end
+  end
 end

@@ -2,7 +2,7 @@
 title: "Architecture"
 type: explanation
 description: "Build a working model of how a blueprint is defined, compiled, and rendered, and why each mechanism has its shape."
-generated: { by: claude-code/claude-opus-5-5, at: "2026-10-21T23:22:41Z" }
+generated: { by: claude-code/claude-opus-5-5, at: "2026-12-11T18:55:36Z" }
 verified:
   - { by: human:lessthanjacob, at: "2026-10-21T23:24:23Z" }
 ---
@@ -169,7 +169,7 @@ Pitfalls:
 
 ## Compilation
 
-Working out a view's final fields (defaults, included views, exclusions, sort order) is too expensive to repeat on every render, so it happens _once_. The first time a blueprint renders, `ViewCollection#ensure_cached!` computes every view's field list and transformer list in one pass and stores them as a frozen **snapshot**. Every later render reads the snapshot.
+Working out a view's final fields (defaults, included views, exclusions, sort order) is too expensive to repeat on every render, so it happens _once_ per view. Each view is compiled independently on first access (`ViewCollection#fields_for` / `#transformers`) into a frozen **snapshot** held in its own cache slot, so a view that cannot compile (for example one whose `include_view` chain contains a cycle) only fails its own requests; every other view in the blueprint keeps rendering. The include traversal itself is memoized once per root view and shared by the field and transformer compilations.
 
 ### Field Lists
 
@@ -187,9 +187,27 @@ end
 
 For each view (`build_fields_for`):
 
-1. Start from the `:default` view's fields, add the fields of included views (recursively), then the view's own fields. A later field with the same output name replaces an earlier one.
+1. Start from the `:default` view's fields, add the fields of included views (recursively, following an iterative depth-first post-order traversal), then the view's own fields. A later field with the same output name replaces an earlier one. Both the include traversal and each view's gathered field set are memoized, so an included view is expanded at most once even when many branches share it: a wide acyclic inclusion graph costs one expansion per view, not one per path. A memoized field set is handed back as a copy because each parent merges its own fields into it.
 2. Sort by output name, or by definition order when `config.sort_fields_by = :definition` was set before the blueprint was defined.
 3. Put identifier fields first, then remove every name excluded by the view or its included views. Exclusion applies to identifiers too, so `exclude :id` removes `:id`.
+
+### Circular Includes
+
+`include_view` declarations form a directed graph between views, and a plugin or later `view` block can add the edge that closes a cycle (for example two API views that both mix in a shared view, when the shared view starts including one of them). Cycles cannot produce a sensible field list, and an unbounded recursive traversal would fail with a bare `SystemStackError` while pinning a worker thread and, with a whole-collection cache, poisoning every unrelated view.
+
+The include traversal is therefore an explicit stack walk that tracks which views are on the current path. Revisiting a view on that path raises `Errors::CircularInclude` whose message is the full chain, starting at the view being compiled and naming the two declarations that close the loop:
+
+```ruby
+class C < Blueprinter::Base
+  view(:api_v1) { include_view :shared }
+  view(:shared) { include_view :api_v1 }
+end
+C.render_as_hash(object, view: :api_v1)
+# raises Blueprinter::Errors::CircularInclude:
+# Circular include_view dependency detected: :api_v1 -> :shared -> :api_v1
+```
+
+A view that includes itself (`include_view :x` inside view `:x`) is the one-edge case of the same rule. Because snapshots are per view, the error is raised again on each request for a cyclic view and is never cached as a permanent failure: removing the edge that closes the cycle and calling `ViewCollection#invalidate_cache!` (which any further `view` block or new-view access does anyway) makes the view render normally again.
 
 ### Transformer Order
 
@@ -207,7 +225,7 @@ The `:default` view's transformers run first, in definition order. Then come the
 
 ### Invalidation
 
-**Invalidation** discards the snapshot so the next render recompiles. It happens in exactly three places: after a `view` block, when a subclass inherits views, and when `ViewCollection#[]` creates a new view.
+**Invalidation** discards every per-view snapshot and the memoized include traversals so the next access recompiles. It happens in exactly three places: after a `view` block, when a subclass inherits views, and when `ViewCollection#[]` creates a new view.
 
 - Anything else that changes a view after the first render must call `ViewCollection#invalidate_cache!`. For example, `UserBlueprint.field :late` at runtime adds to `:default` without invalidating, so it stays invisible until something else does.
 - `Base.reflections` (the introspection API that lists a blueprint's views, fields, and associations for tooling) keeps its own memo, as do `Reflection::View#fields` and `#associations`. None of them is reset, so views and fields added after the first `reflections` call are missing from it even though rendering sees them.
@@ -242,15 +260,15 @@ Blueprinter loads in two ways for two reasons. **Autoloading** lets an app refer
 
 A blueprint class is shared by every thread in a multi-threaded server, so anything it caches has to be safe to read concurrently.
 
-- The only lock under `lib/` is the `Mutex` in `ViewCollection`. `ensure_cached!` checks for the snapshot without the lock, builds it under the lock with a second check, and publishes it with one reference assignment, so renders after the first take _no_ lock.
-- The snapshot's `Hash`es and `Array`s are frozen; the `Field` and transformer objects inside them are not.
+- The only lock under `lib/` is the `Mutex` in `ViewCollection`. `fields_for` and `transformers` check their per-view cache slot without the lock, build the snapshot under the lock with a second check, and publish it with one reference assignment, so renders of an already compiled view take _no_ lock. Each view has its own slot, so threads compiling different views serialize only briefly instead of one thread's failure blocking the others.
+- The snapshots' `Hash`es and `Array`s are frozen; the `Field` and transformer objects inside them are not. A cyclic include raises while still holding nothing but the compile mutex, which is released by the exception, so a cyclic view can never leave another worker thread waiting.
 - The DSL is unsynchronized and assumes class bodies run before concurrent renders start.
-- Not safe: DSL calls that invalidate while other threads render. `fields_for` reads the snapshot reference twice and `invalidate_cache!` writes it without the lock.
+- Not safe: DSL calls that invalidate while other threads render. `fields_for` reads its cache slot twice, while `invalidate_cache!` clears the caches under the same `Mutex`; a render that already read a snapshot keeps using it.
 
 Changes must keep these invariants:
 
-- `ensure_cached!` keeps its shape: nil-check without the lock, rebuild under the `Mutex` with a second check, publish by one reference assignment. No boolean "finalized" flag: a boolean read without the lock has no visibility guarantee on JRuby, while a frozen object published by one reference assignment is safe on every Ruby engine.
-- `fields_for` and `transformers` stay lock-free reads of the snapshot after the first compile.
+- The compile path keeps its shape: nil-check without the lock, rebuild under the `Mutex` with a second check, publish by one reference assignment. No boolean "finalized" flag: a boolean read without the lock has no visibility guarantee on JRuby, while a frozen object published by one reference assignment is safe on every Ruby engine.
+- `fields_for` and `transformers` stay lock-free reads of their per-view snapshot after the first compile.
 - Class-level state written during render must be an idempotent memo, as `Field@_if_callable`, `Configuration@_array_like_classes` and `@_default_extractor`, and the `Reflection` memos are.
 
 ## Public API and Compatibility

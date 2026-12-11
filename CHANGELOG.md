@@ -1,4 +1,5 @@
 ## Unreleased
+- 🐛 [BUGFIX] Raises `Blueprinter::Errors::CircularInclude` (with the full include chain in the message) when a view's `include_view` dependencies form a cycle, instead of overflowing the stack and pinning a worker thread. Views are now compiled independently, so an unrelated view in the same Blueprint keeps rendering and reflecting normally while a cyclic view fails; include traversals and gathered field sets are memoized per view so wide acyclic inclusion graphs are not re-expanded per path, and removing the cyclic include restores rendering after cache invalidation.
 - 💅 [ENHANCEMENT] Marks `Transformer`, `AutoExtractor`, and the `AutoExtractor#extractor` override hook as public API, matching the README's subclassing docs. See [#612](https://github.com/procore-oss/blueprinter/pull/612). Thanks to [@lessthanjacob](https://github.com/lessthanjacob).
 
 ## 1.3.0 - 2026/04/14

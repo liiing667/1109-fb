@@ -2,7 +2,7 @@
 title: "Extension Points Reference"
 type: reference
 description: "Know the exact contract before writing or changing an extractor, transformer, extension, or reflection consumer, or raising a new error."
-generated: { by: claude-code/claude-opus-5-5, at: "2026-10-21T23:22:41Z" }
+generated: { by: claude-code/claude-opus-5-5, at: "2026-12-11T18:55:36Z" }
 verified:
   - { by: human:lessthanjacob, at: "2026-10-21T23:24:23Z" }
 ---
@@ -122,7 +122,7 @@ UserBlueprint.reflections[:default].fields.keys                    # => [:id, :n
 UserBlueprint.reflections[:extended].associations[:vehicles].blueprint # => VehicleBlueprint
 ```
 
-- `fields` and `associations` are keyed by output name, and reflect inheritance, included views, and exclusions.
+- `fields` and `associations` are keyed by output name, and reflect inheritance, included views, and exclusions. Asking for a view whose `include_view` chain contains a cycle raises `Errors::CircularInclude`; views outside that chain still reflect normally.
 - Each field is a `Reflection::Field(:name, :display_name, :options)` and each association a `Reflection::Association(:name, :display_name, :blueprint, :view, :options)`. `:name` is the source method and `:display_name` the output key. (The YARD comment says the hash is keyed by method name; it's keyed by output name.)
 - The results are cached and never refreshed. The list of views is fixed at the first `reflections` call, and each view's `fields` and `associations` at their own first call, so anything added afterwards is missing from them even though rendering sees it.
 
@@ -134,6 +134,7 @@ Every Blueprinter error subclasses `BlueprinterError`, so `rescue Blueprinter::B
 
 | Class | Parent | Raised when | Message |
 |---|---|---|---|
+| `Errors::CircularInclude` | `BlueprinterError` | A view's `include_view` chain loops back to a view already on the include path (including a view including itself) | `Circular include_view dependency detected: :a -> :b -> :a`, naming every view in the loop from the view being compiled |
 | `Blueprinter::BlueprinterError` | `StandardError` | A deprecated method is called and `deprecations` is `:raise` | Prefixed `[DEPRECATION::WARNING] Blueprinter:` |
 | `Errors::InvalidBlueprint` | `BlueprinterError` | An association's `blueprint:` is neither a `Proc` nor a `Base` subclass | Names the object |
 | `Errors::UnknownView` | `BlueprinterError` | `render` is asked for a view that doesn't exist | `View 'x' is not defined` |
