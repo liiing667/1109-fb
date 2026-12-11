@@ -695,6 +695,11 @@ def delete_pet(pet_id):
     return ''
 ```
 
+The output data is not serialized when the response must not contain a
+body (status code 204, 304, or 1xx) or when the request method is HEAD.
+This also means the data returned by the view will not be validated or
+converted in those cases.
+
 !!! warning "The `@app.output` decorator can only use once"
 
     You can only define one main success response for your view function,

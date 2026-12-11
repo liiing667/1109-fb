@@ -12,6 +12,29 @@ from .types import PaginationType
 _sentinel = object()
 
 
+def _parse_status_code(status_code: str | int) -> int | None:
+    """Parse a status code from an integer or a status string.
+
+    *Version added: 3.2.0*
+    """
+    if isinstance(status_code, int):
+        return status_code
+    if isinstance(status_code, str):
+        try:
+            return int(status_code.split(maxsplit=1)[0])
+        except (ValueError, IndexError):
+            return None
+    return None
+
+
+def _is_no_content_status(status_code: int) -> bool:
+    """Return whether the status code forbids a response body.
+
+    *Version added: 3.2.0*
+    """
+    return status_code in (204, 304) or 100 <= status_code < 200
+
+
 def get_reason_phrase(status_code: int, default: str = 'Unknown') -> str:
     """A helper function to get the reason phrase of the given status code.
 

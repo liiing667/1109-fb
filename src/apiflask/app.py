@@ -34,7 +34,7 @@ from werkzeug.exceptions import HTTPException as WerkzeugHTTPException
 
 from .exceptions import HTTPError, _bad_schema_message
 from .fields import Field
-from .helpers import get_reason_phrase
+from .helpers import _is_no_content_status, _parse_status_code, get_reason_phrase
 from .openapi import (
     default_bypassed_endpoints,
     get_argument,
@@ -1447,6 +1447,10 @@ class APIFlask(APIScaffold, Flask):
     ) -> None:
         """Add response to operation.
 
+        *Version changed: 3.2.0*
+
+        - Don't add content for 204, 304, and informational responses.
+
         *Version changed: 2.1.0*
 
         - Add parameter `headers_schema`.
@@ -1459,54 +1463,61 @@ class APIFlask(APIScaffold, Flask):
 
         - Add `links` parameter.
         """
-        # Register schema if it's a schema object (not FileSchema, EmptySchema, or plain dict)
-        if status_code != '204' and schema:
-            is_schema_obj = (
-                hasattr(schema, '__class__')
-                and hasattr(schema.__class__, '__name__')
-                and schema.__class__.__name__ != 'dict'
-                and not isinstance(schema, FileSchema | EmptySchema)
-                and not (isinstance(schema, dict) and '$ref' in schema)
-            )
+        parsed_status = _parse_status_code(status_code)
+        has_content = parsed_status is None or not _is_no_content_status(parsed_status)
 
-            if is_schema_obj:
-                # Register schema and get reference
-                schema = self._register_schema_and_get_ref(spec, registered_schema_classes, schema)
-
-            # Wrap schema in array type if many=True
-            if schema_adapter_many and isinstance(schema, dict) and '$ref' in schema:
-                schema = {'type': 'array', 'items': schema}
-
-        base_schema: OpenAPISchemaType | None = self.config['BASE_RESPONSE_SCHEMA']
-        data_key: str = self.config['BASE_RESPONSE_DATA_KEY']
-        if base_schema is not None:
-            base_schema_spec: dict[str, t.Any]
-            if isinstance(base_schema, type):
-                # Convert schema class to instance, then to full JSON schema
-                # Use schema_to_json_schema to get complete schema with properties
-                base_schema_spec = self._openapi_helper.schema_to_json_schema(base_schema)
-            elif isinstance(base_schema, dict):
-                base_schema_spec = base_schema
-            else:
-                raise TypeError(_bad_schema_message)
-            if data_key not in base_schema_spec['properties']:  # type: ignore
-                raise RuntimeError(
-                    f'The data key {data_key!r} is not found in the base response schema spec.'
+        if has_content:
+            # Register schema if it's a schema object
+            # (not FileSchema, EmptySchema, or plain dict)
+            if schema:
+                is_schema_obj = (
+                    hasattr(schema, '__class__')
+                    and hasattr(schema.__class__, '__name__')
+                    and schema.__class__.__name__ != 'dict'
+                    and not isinstance(schema, FileSchema | EmptySchema)
+                    and not (isinstance(schema, dict) and '$ref' in schema)
                 )
-            base_schema_spec['properties'][data_key] = schema  # type: ignore
-            schema = base_schema_spec
+
+                if is_schema_obj:
+                    # Register schema and get reference
+                    schema = self._register_schema_and_get_ref(
+                        spec, registered_schema_classes, schema
+                    )
+
+                # Wrap schema in array type if many=True
+                if schema_adapter_many and isinstance(schema, dict) and '$ref' in schema:
+                    schema = {'type': 'array', 'items': schema}
+
+            base_schema: OpenAPISchemaType | None = self.config['BASE_RESPONSE_SCHEMA']
+            data_key: str = self.config['BASE_RESPONSE_DATA_KEY']
+            if base_schema is not None:
+                base_schema_spec: dict[str, t.Any]
+                if isinstance(base_schema, type):
+                    # Convert schema class to instance, then to full JSON schema
+                    # Use schema_to_json_schema to get complete schema with properties
+                    base_schema_spec = self._openapi_helper.schema_to_json_schema(base_schema)
+                elif isinstance(base_schema, dict):
+                    base_schema_spec = base_schema
+                else:
+                    raise TypeError(_bad_schema_message)
+                if data_key not in base_schema_spec['properties']:  # type: ignore
+                    raise RuntimeError(
+                        f'The data key {data_key!r} is not found in the base response schema spec.'
+                    )
+                base_schema_spec['properties'][data_key] = schema  # type: ignore
+                schema = base_schema_spec
 
         operation['responses'][status_code] = {}
-        if status_code != '204':
+        if has_content:
             if isinstance(schema, FileSchema):
                 schema = {'type': schema.type, 'format': schema.format}
             elif isinstance(schema, EmptySchema):
                 schema = {}
             operation['responses'][status_code]['content'] = {content_type: {'schema': schema}}
         operation['responses'][status_code]['description'] = description
-        if example is not None:
+        if example is not None and has_content:
             operation['responses'][status_code]['content'][content_type]['example'] = example
-        if examples is not None:
+        if examples is not None and has_content:
             operation['responses'][status_code]['content'][content_type]['examples'] = examples
         if links is not None:
             operation['responses'][status_code]['links'] = links

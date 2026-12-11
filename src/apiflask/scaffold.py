@@ -9,8 +9,9 @@ from flask.typing import HeadersValue
 from flask.typing import ResponseValue as FlaskResponseValue
 from marshmallow import Schema
 from pydantic import BaseModel
+from werkzeug.datastructures import Headers
 
-from .helpers import _sentinel
+from .helpers import _is_no_content_status, _parse_status_code, _sentinel
 from .schema_adapters import registry
 from .schemas import FileSchema
 from .types import (
@@ -53,6 +54,7 @@ if t.TYPE_CHECKING:
     T_route = t.TypeVar('T_route', bound=RouteCallable)
 
 BODY_LOCATIONS = ['json', 'files', 'form', 'form_and_files', 'json_or_form']
+_HEADERS_TYPES = (Headers, dict, tuple, list)
 
 
 def _annotate(f: t.Any, **kwargs: t.Any) -> None:
@@ -439,6 +441,12 @@ class APIScaffold:
             content_type: The content/media type of the response. It defaults to `application/json`.
             headers: The schemas of the headers.
 
+        *Version changed: 3.2.0*
+
+        - Don't serialize the response body when the response must not
+          contain one (status code 204, 304, or 1xx) or when the request
+          method is HEAD.
+
         *Version changed: 2.1.0*
 
         - Add parameter `headers`.
@@ -518,7 +526,7 @@ class APIScaffold:
                     )  # type: ignore
 
                 base_schema: OpenAPISchemaType = current_app.config['BASE_RESPONSE_SCHEMA']
-                if base_schema is not None and status_code != 204:
+                if base_schema is not None:
                     data_key: str = current_app.config['BASE_RESPONSE_DATA_KEY']
 
                     if isinstance(obj, dict):
@@ -553,16 +561,57 @@ class APIScaffold:
                 rv = f(*args, **kwargs)
                 if isinstance(rv, Response):
                     return rv
-                if not isinstance(rv, tuple):
-                    return _jsonify(rv), status_code
-                json = _jsonify(rv[0])
-                if len(rv) == 2:
-                    rv = (json, rv[1]) if isinstance(rv[1], int) else (json, status_code, rv[1])
-                elif len(rv) >= 3:
-                    rv = (json, rv[1], rv[2])
+
+                body: t.Any
+                status: t.Any = status_code
+                headers: t.Any = None
+
+                if isinstance(rv, tuple):
+                    if len(rv) == 3:
+                        body, status, headers = rv
+                    elif len(rv) == 2:
+                        if rv[1] is None:
+                            body = rv[0]
+                        elif isinstance(rv[1], _HEADERS_TYPES):
+                            body, headers = rv
+                        else:
+                            body, status = rv
+                    elif len(rv) == 1:
+                        body = rv[0]
+                    else:
+                        raise TypeError(
+                            'The view function did not return a valid response tuple.'
+                            ' The tuple must have the form (body, status, headers),'
+                            ' (body, status), or (body, headers).'
+                        )
                 else:
-                    rv = (json, status_code)
-                return rv  # type: ignore
+                    body = rv
+
+                parsed_status = _parse_status_code(status)
+                no_content = parsed_status is not None and _is_no_content_status(parsed_status)
+                if flask_request.method == 'HEAD' or no_content:
+                    response = current_app.response_class(status=status)
+                    # The default content type describes a body we will not build.
+                    # Explicit headers returned by the view still apply.
+                    response.headers.pop('Content-Type', None)
+                    if headers is not None:
+                        response.headers.extend(headers)
+                    if flask_request.method == 'HEAD' and not no_content:
+                        if 'Content-Type' not in response.headers:
+                            json_provider = getattr(current_app, 'json', None)
+                            response.mimetype = getattr(
+                                json_provider,
+                                'mimetype',
+                                current_app.config.get('JSONIFY_MIMETYPE', 'application/json'),
+                            )
+                    # The body is not generated, so its length is unknown.
+                    response.automatically_set_content_length = False
+                    return response
+
+                json_response = _jsonify(body)
+                if headers is None:
+                    return json_response, status
+                return json_response, status, headers
 
             return _response
 
