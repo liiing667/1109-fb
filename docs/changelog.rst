@@ -50,6 +50,7 @@ Release 0.14 (in development)
 .. rubric:: Changes
 
 * Form values, query parameters, path elements and cookies are now always decoded as `utf8` with `errors='surrogateescape'`. This is the correct approach for almost all modern web applications, but still allows applications to recover the original byte sequence if needed. This also means that ``bottle.FormsDict`` no longer re-encodes PEP-3333 `latin1` strings to `utf8` on demand (via attribute access). The ``FormsDict.getunicode()`` and ``FormsDict.decode()`` methods are deprecated and do nothing, as all values are already transcoded to `utf8`.
+* ``Route.all_plugins()`` no longer de-duplicates distinct plugin instances that share the same ``name`` attribute, so multiple independent layers of the same plugin (e.g. two access-log plugins recording different request stages) are all applied and survive route resets. A plugin name in a route's ``skip`` list now only matches application-wide plugins installed via ``Bottle.install()``; route specific plugins added through ``apply`` are skipped by instance or type only, preventing a name clash with a global plugin from silently disabling that shared plugin on the route.
 
 .. rubric:: New features
 

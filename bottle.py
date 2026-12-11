@@ -510,13 +510,19 @@ class Route:
 
     def all_plugins(self):
         """ Yield all Plugins affecting this route. """
-        unique = set()
-        for p in reversed(self.app.plugins + self.plugins):
+        app_plugins = self.app.plugins
+        for idx, p in reversed(list(enumerate(app_plugins + self.plugins))):
+            is_route_plugin = idx >= len(app_plugins)
             if True in self.skiplist: break
             name = getattr(p, 'name', False)
-            if name and (name in self.skiplist or name in unique): continue
             if p in self.skiplist or type(p) in self.skiplist: continue
-            if name: unique.add(name)
+            # Skipping by name targets application-wide plugins only. Route
+            # specific plugins are opted in explicitly via `apply=` and can
+            # only be skipped by instance or type; otherwise a name clash
+            # with a global plugin would silence that shared plugin on the
+            # route. Distinct plugin instances sharing a name (e.g. two
+            # access-log layers recording different stages) are all kept.
+            if name and not is_route_plugin and name in self.skiplist: continue
             yield p
 
     def _make_callback(self):

@@ -20,7 +20,7 @@ Any callable that accepts a function and returns a function is a valid plugin. T
 
     .. attribute:: name
 
-        Both :meth:`Bottle.uninstall` and the `skip` parameter of :meth:`Bottle.route()` accept a name string to refer to a plugin or plugin type. This works only for plugins that have a name attribute.
+        Both :meth:`Bottle.uninstall` and the `skip` parameter of :meth:`Bottle.route()` accept a name string to refer to a plugin or plugin type. This works only for plugins that have a name attribute. A name string in `skip` only matches application-wide plugins installed via :meth:`Bottle.install`; route specific plugins added through `apply` must be skipped by instance or type. Distinct plugin instances sharing the same name are all applied, so the same plugin can be used in multiple independent layers (e.g. two access-log layers recording different stages of a request).
 
     .. attribute:: api
 
