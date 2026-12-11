@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any, ClassVar, Iterable, TypeVar, overload
 
 from django.db import models
-from django.db.models import Manager
+from django.db.models import F, Manager, Q
 from django.db.models.query import QuerySet
 from django.db.models.query_utils import DeferredAttribute
 from django.utils.translation import gettext_lazy as _
@@ -105,6 +105,47 @@ class TimeFrame(TimeFramedModel):
 
 class TimeFrameManagerAdded(TimeFramedModel):
     pass
+
+
+class Course(models.Model):
+    code = models.CharField(max_length=64, unique=True)
+    name = models.CharField(max_length=120)
+
+
+class CoursePublication(TimeFramedModel):
+    class Status(models.TextChoices):
+        DRAFT = "draft", "Draft"
+        EFFECTIVE = "effective", "Effective"
+        VOID = "void", "Voided"
+
+    course = models.ForeignKey(
+        Course,
+        related_name="publications",
+        on_delete=models.PROTECT,
+    )
+    version = models.PositiveIntegerField()
+    status = models.CharField(
+        max_length=16,
+        choices=Status.choices,
+        default=Status.EFFECTIVE,
+    )
+    revision = models.PositiveIntegerField(default=1)
+    label = models.CharField(max_length=120, blank=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["course", "status", "start"]),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["course", "version"],
+                name="tests_coursepublication_course_version_uniq",
+            ),
+            models.CheckConstraint(
+                condition=Q(end__isnull=True) | Q(end__gt=F("start")),
+                name="tests_coursepublication_valid_interval",
+            ),
+        ]
 
 
 class Monitored(models.Model):

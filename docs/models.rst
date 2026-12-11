@@ -41,6 +41,45 @@ and an ``end`` which is not in the past. If either ``start`` or ``end`` is
     # the start date is in the future.
     Post.timeframed.all()
 
+Versioned handover schedules
+----------------------------
+
+``model_utils.schedules.PublicationSchedule`` provides transactional,
+course-scoped editing for chains of versioned intervals such as course
+announcements or publication versions. Intervals use the half-open
+``[start, end)`` convention, so adjacent versions sharing a handover timestamp
+are not both counted at that instant. A null ``end`` means the final version
+remains open.
+
+The service requires a publication model with a course foreign key,
+``start``/``end`` fields, a status field containing the effective status, and a
+monotonic ``revision`` field. It locks only the referenced course row, filters
+every query by that course, checks optimistic revisions after acquiring the
+lock, aligns adjacent boundaries in one transaction, and rolls the whole batch
+back when validation or a concurrent constraint fails.
+
+.. code-block:: python
+
+    from model_utils.schedules import HandoverUpdate, PublicationSchedule
+
+    schedule = PublicationSchedule(CoursePublication, course.pk)
+
+    # At the shared handover exactly the new version is active.
+    current = schedule.effective_at(handover_at)
+
+    # Move two adjacent versions together; boundary endpoints are propagated
+    # atomically and changed rows receive a new revision.
+    schedule.reschedule([
+        HandoverUpdate(version_2.pk, version_2_new_start,
+                       expected_revision=version_2.revision),
+        HandoverUpdate(version_3.pk, version_3_new_start,
+                       expected_revision=version_3.revision),
+    ])
+
+Drafts and voided rows are excluded from the effective chain. A cancelled draft
+can be retained for audit with ``schedule.void_draft(publication.pk, ...)``.
+
+
 TimeStampedModel
 ----------------
 

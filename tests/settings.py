@@ -9,6 +9,9 @@ if os.environ.get('SQLITE'):
     DATABASES = {
         'default': {
             'ENGINE': 'django.db.backends.sqlite3',
+            # Serialize write transactions in the threaded schedule tests and
+            # in local SQLite runs; PostgreSQL uses SELECT ... FOR UPDATE.
+            'OPTIONS': {'transaction_mode': 'IMMEDIATE'},
         },
     }
 else:

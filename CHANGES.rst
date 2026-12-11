@@ -3,6 +3,9 @@ Changelog
 
 To be released
 ------------------
+- Add ``model_utils.schedules.PublicationSchedule`` for atomic, course-scoped
+  versioned handover chains with half-open intervals, optimistic revisions and
+  course-row locking.
 - Add formal support for `Django 6.1`
 - Add formal support for `Django 6.0`
 - Add support for `Python 3.13` (GH-#628)

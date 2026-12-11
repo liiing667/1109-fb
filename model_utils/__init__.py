@@ -1,6 +1,13 @@
 import importlib.metadata
 
 from .choices import Choices
+from .schedules import (
+    HandoverUpdate,
+    PublicationSchedule,
+    ScheduleConflict,
+    ScheduleError,
+    StaleHandoverRevision,
+)
 from .tracker import FieldTracker, ModelTracker
 
 try:
@@ -9,4 +16,13 @@ except importlib.metadata.PackageNotFoundError:  # pragma: no cover
     # package is not installed
     __version__ = None  # type: ignore[assignment]
 
-__all__ = ("Choices", "FieldTracker", "ModelTracker")
+__all__ = (
+    "Choices",
+    "FieldTracker",
+    "HandoverUpdate",
+    "ModelTracker",
+    "PublicationSchedule",
+    "ScheduleConflict",
+    "ScheduleError",
+    "StaleHandoverRevision",
+)
