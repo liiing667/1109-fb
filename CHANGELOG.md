@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+- **Fixed** Temporary per-instance activity options (key, owner, recipient,
+  params and custom fields) are no longer consumed before the activity is
+  persisted, so a validation failure followed by a retry on the same instance
+  keeps its options instead of silently dropping them.
+- **Fixed** Temporary options are stored in a thread-local, request-scoped
+  registry (`PublicActivity::RequestStore`) instead of plain instance state,
+  preventing parallel requests that reuse the same tracked instance from
+  observing each other's notes. Each request owns an isolated layer and the
+  state is torn down when the last active request finishes, including on
+  failure. Plain updates without temporary options never allocate the
+  registry.
+- **Added** `PublicActivity.with_request`, `PublicActivity.begin_request` and
+  `PublicActivity.end_request` to bound the lifetime of temporary options.
+  Controllers including `PublicActivity::StoreController` get the scope
+  automatically around each action.
+
 ## 3.0.2
 
 - **Fixed** Refactor prepare_parameters method to handle nil parameters (s. #387, thanks [Himalaya Pal](https://github.com/palhimalaya))

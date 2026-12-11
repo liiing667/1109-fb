@@ -45,4 +45,38 @@ describe PublicActivity::StoreController do
 
     PublicActivity.set_controller(nil)
   end
+
+  it 'cleans up request-scoped temporary options after the action' do
+    article = article().new
+    article.save
+
+    controller.instance_eval do
+      store_controller_for_public_activity do
+        article.activity params: { note: 'scoped to this request' }
+        assert PublicActivity::RequestStore.active?
+        assert_equal({ note: 'scoped to this request' }, article.activity_params)
+      end
+    end
+
+    refute PublicActivity::RequestStore.active?
+    refute PublicActivity::RequestStore.allocated?
+    assert_nil PublicActivity.get_controller
+  end
+
+  it 'drops request-scoped temporary options when the action raises' do
+    article = article().new
+    article.save
+
+    assert_raises(RuntimeError) do
+      controller.instance_eval do
+        store_controller_for_public_activity do
+          article.activity params: { note: 'dying' }
+          raise 'action failed'
+        end
+      end
+    end
+
+    refute PublicActivity::RequestStore.allocated?
+    assert_nil PublicActivity.get_controller
+  end
 end

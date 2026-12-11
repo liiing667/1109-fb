@@ -142,6 +142,33 @@ on the tracked model, like this:
 
 See this entry http://rubydoc.info/gems/public_activity/PublicActivity/Common:create_activity for more details.
 
+#### Request-scoped temporary options
+
+Instance options set through `#activity` (or the `activity_*` accessors) are
+*temporary*: they describe the very next activity and are consumed once that
+activity is created. To make sure they never leak between requests that happen
+to reuse the same model instance, and survive a failed validation long enough
+for a retry, wrap the work in a request scope:
+
+```ruby
+PublicActivity.with_request do
+  @article.activity key: 'article.broadcast', params: { note: 'tonight only' }
+  @article.save
+end
+```
+
+Inside the block the options live in thread-local, per-request storage, so two
+concurrent requests on the same instance stay isolated (an empty note stays
+empty instead of picking up another request's note). When the block finishes -
+even if it raises - the temporary state is discarded. If the activity
+validation fails, the options are *not* consumed, so retrying on the same
+instance still carries them; they are only reset after the activity is
+actually persisted.
+
+Controllers including `PublicActivity::StoreController` get this scope
+automatically around each action. Plain updates that set no temporary options
+never allocate the per-request storage.
+
 ### Displaying activities
 
 To display them you simply query the `PublicActivity::Activity` model:

@@ -47,6 +47,38 @@ module PublicActivity
     @@config ||= PublicActivity::Config.instance
   end
 
+  # Opens a request-scoped scope for temporary activity options.
+  #
+  # Temporary per-instance options (set through {Common#activity} or the
+  # +activity_*+ accessors) only live for the duration of this block and are
+  # attached solely to the activities successfully created inside it. When the
+  # block finishes - even with an exception - the temporary state is dropped,
+  # so a later request reusing the same instances starts clean. Nested blocks
+  # push isolated layers; the state is only removed when the outermost block
+  # ends.
+  #
+  # @example
+  #   PublicActivity.with_request do
+  #     article.activity params: { note: 'tonight only' }
+  #     article.save
+  #   end
+  def self.with_request(&block)
+    RequestStore.with_request(&block)
+  end
+
+  # Opens a request scope without a block. Always pair it with
+  # {.end_request}, normally inside an +ensure+ clause.
+  # @see .with_request
+  def self.begin_request
+    RequestStore.begin_request
+  end
+
+  # Closes a request scope opened with {.begin_request}.
+  # @see .with_request
+  def self.end_request
+    RequestStore.end_request
+  end
+
   # Method used to choose which ORM to load
   # when PublicActivity::Activity class is being autoloaded
   def self.inherit_orm(model = 'Activity')
@@ -69,4 +101,5 @@ module PublicActivity
 end
 
 require 'public_activity/utility/store_controller'
+require 'public_activity/utility/request_store'
 require 'public_activity/utility/view_helpers'

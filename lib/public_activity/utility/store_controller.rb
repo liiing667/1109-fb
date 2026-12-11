@@ -23,8 +23,14 @@ module PublicActivity
     end
 
     def store_controller_for_public_activity
-      PublicActivity.set_controller(self)
-      yield
+      # Bound the lifetime of temporary, request-scoped activity options to
+      # the controller request. The scope always closes (even on failure) so
+      # no temporary note leaks into the next request handled by a reused
+      # model instance.
+      PublicActivity.with_request do
+        PublicActivity.set_controller(self)
+        yield
+      end
     ensure
       PublicActivity.set_controller(nil)
     end

@@ -61,7 +61,12 @@ module PublicActivity
 
     # @!group Instance options
 
-    # Set or get parameters that will be passed to {Activity} when saving
+    # Set or get parameters that will be passed to {Activity} when saving.
+    #
+    # Inside an active {PublicActivity.RequestStore} request the value is kept
+    # in request-scoped storage so it can never be observed by another
+    # (parallel) request reusing this instance; outside of a request the
+    # plain instance variable is used as before.
     #
     # == Usage:
     #
@@ -71,7 +76,6 @@ module PublicActivity
     # This way you can pass strings that should remain constant, even when model attributes
     # change after creating this {Activity}.
     # @return [Hash<Symbol, Object>]
-    attr_accessor :activity_params
     @activity_params = {}
     # Set or get owner object responsible for the {Activity}.
     #
@@ -87,7 +91,6 @@ module PublicActivity
     #   @article.activities.last.owner #=> Returns owner object
     # @return [Model] Polymorphic model
     # @see #activity_owner_global
-    attr_accessor :activity_owner
     @activity_owner = nil
 
     # Set or get recipient for activity.
@@ -96,7 +99,6 @@ module PublicActivity
     # all types of models. This can be used for example in the case of sending
     # private notifications for only a single user.
     # @return (see #activity_owner)
-    attr_accessor :activity_recipient
     @activity_recipient = nil
     # Set or get custom i18n key passed to {Activity}, later used in {Renderable#text}
     #
@@ -108,17 +110,88 @@ module PublicActivity
     #   @article.activities.last.key #=> "my.custom.article.key"
     #
     # @return [String]
-    attr_accessor :activity_key
     @activity_key = nil
 
     # Set or get custom fields for later processing
     #
     # @return [Hash]
-    attr_accessor :activity_custom_fields
     @activity_custom_fields = {}
 
     # @!visibility private
     @@activity_hooks = {}
+
+    # @!endgroup
+
+    # @!group Request-scoped temporary option accessors
+    #
+    # While a {PublicActivity.RequestStore} request is active, reads and
+    # writes go to a per-thread, per-instance registry instead of the object's
+    # instance variables. This keeps a temporary note attached to exactly the
+    # successful activity it belongs to and prevents two concurrent requests
+    # sharing the same instance from observing each other's data. Outside of a
+    # request everything behaves exactly like a plain +attr_accessor+.
+
+    # @return [Hash<Symbol, Object>]
+    def activity_params
+      temporary_option(:activity_params) { @activity_params || {} }
+    end
+
+    # @return [Model, Symbol, Proc, nil]
+    def activity_owner
+      temporary_option(:activity_owner) { @activity_owner }
+    end
+
+    # @return [Model, Symbol, Proc, nil]
+    def activity_recipient
+      temporary_option(:activity_recipient) { @activity_recipient }
+    end
+
+    # @return [String, nil]
+    def activity_key
+      temporary_option(:activity_key) { @activity_key }
+    end
+
+    # @return [Hash]
+    def activity_custom_fields
+      temporary_option(:activity_custom_fields) { @activity_custom_fields || {} }
+    end
+
+    # Routes an assignment through request-scoped storage when a request is
+    # active, otherwise stores it on the instance as before.
+    def assign_temporary_option(name, value)
+      if RequestStore.active?
+        RequestStore.put(self, name, value)
+      else
+        instance_variable_set(:"@#{name}", value)
+      end
+    end
+
+    def activity_params=(value)
+      assign_temporary_option(:activity_params, value)
+    end
+
+    def activity_owner=(value)
+      assign_temporary_option(:activity_owner, value)
+    end
+
+    def activity_recipient=(value)
+      assign_temporary_option(:activity_recipient, value)
+    end
+
+    def activity_key=(value)
+      assign_temporary_option(:activity_key, value)
+    end
+
+    def activity_custom_fields=(value)
+      assign_temporary_option(:activity_custom_fields, value)
+    end
+
+    # Reads a request-scoped temporary option when present, otherwise yields
+    # to the plain instance-variable fallback.
+    def temporary_option(name)
+      RequestStore.active? && RequestStore.key?(self, name) ?
+        RequestStore.get(self, name) : yield
+    end
 
     # @!endgroup
 
@@ -251,11 +324,16 @@ module PublicActivity
       options = prepare_settings(*args)
 
       if call_hook_safe(options[:key].split('.').last)
-        reset_activity_instance_options
-        return PublicActivity::Adapter.create_activity(self, options)
+        activity = PublicActivity::Adapter.create_activity(self, options)
+        # Only consume the temporary options once the activity truly
+        # persisted. A validation failure (e.g. a uniqueness rejection) must
+        # leave the options intact so a retry on the same instance still
+        # carries them.
+        reset_activity_instance_options if activity_saved?(activity)
+        activity
+      else
+        nil
       end
-
-      nil
     end
 
     # Directly saves activity to database. Works the same as create_activity
@@ -268,9 +346,21 @@ module PublicActivity
       options = prepare_settings(*args)
 
       if call_hook_safe(options[:key].split('.').last)
-        reset_activity_instance_options
-        PublicActivity::Adapter.create_activity!(self, options)
+        # +create!+ raises on failure, so reaching the reset means the
+        # activity was created successfully.
+        PublicActivity::Adapter.create_activity!(self, options).tap do
+          reset_activity_instance_options
+        end
       end
+    end
+
+    # Tells whether the adapter actually persisted the activity. Active Record
+    # +create+ returns an unpersisted record on validation failure while the
+    # Mongo adapters raise instead, so +persisted?+ is the common contract.
+    def activity_saved?(activity)
+      activity.nil? ? false : activity.persisted?
+    rescue StandardError
+      true
     end
 
     # Prepares settings used during creation of Activity record.
@@ -358,6 +448,9 @@ module PublicActivity
       @activity_owner = nil
       @activity_recipient = nil
       @activity_custom_fields = {}
+      # Drop any request-scoped temporary options as well so they cannot be
+      # reused by the next activity created from this instance.
+      PublicActivity::RequestStore.delete(self)
     end
   end
 end
