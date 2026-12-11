@@ -136,6 +136,16 @@ class AncestryTestDatabase
     table_options = {}
     table_options[:id] = options.delete(:id) if options.key?(:id)
 
+    advanced_counter_cache_options = options[:counter_caches] ||
+      (options[:counter_cache] if options[:counter_cache].is_a?(Array) || options[:counter_cache].is_a?(Hash))
+    advanced_counter_columns = Ancestry::CounterCacheSync.normalize(advanced_counter_cache_options).map(&:column)
+    table_counter_cache =
+      if options[:counter_cache].is_a?(Array) || options[:counter_cache].is_a?(Hash)
+        false
+      else
+        options[:counter_cache]
+      end
+
     ActiveRecord::Base.connection.create_table 'test_nodes', **table_options do |table|
       if skip_ancestry
         # Create a plain nullable column for tests that call has_ancestry later
@@ -146,8 +156,8 @@ class AncestryTestDatabase
         else
           table.send column_type, options[:ancestry_column], **column_options(force_allow_nil: true)
         end
-        if options[:counter_cache]
-          counter_col = options[:counter_cache] == true ? :children_count : options[:counter_cache]
+        if table_counter_cache
+          counter_col = table_counter_cache == true ? :children_count : table_counter_cache
           table.integer counter_col, default: 0, null: false
         end
       else
@@ -157,7 +167,11 @@ class AncestryTestDatabase
           cache_depth: options[:cache_depth],
           parent: options[:parent],
           root: options[:root],
-          counter_cache: options[:counter_cache]
+          counter_cache: table_counter_cache
+      end
+
+      advanced_counter_columns.each do |counter_column|
+        table.integer counter_column, default: 0, null: false
       end
 
       extra_columns&.each do |name, type|

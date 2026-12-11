@@ -8,7 +8,7 @@ module Ancestry
         raise Ancestry::AncestryException, I18n.t("ancestry.option_must_be_hash")
       end
 
-      extra_keys = options.keys - [:ancestry_column, :orphan_strategy, :cache_depth, :depth_cache_column, :touch, :counter_cache, :primary_key_format, :update_strategy, :ancestry_format, :format, :parent, :root, :associations]
+      extra_keys = options.keys - [:ancestry_column, :orphan_strategy, :cache_depth, :depth_cache_column, :touch, :counter_cache, :counter_caches, :primary_key_format, :update_strategy, :ancestry_format, :format, :parent, :root, :associations]
       if (key = extra_keys.first)
         raise Ancestry::AncestryException, I18n.t("ancestry.unknown_option", key: key.inspect, value: options[key].inspect)
       end
@@ -84,7 +84,11 @@ module Ancestry
       end
 
       # Resolve counter cache column name (or nil)
-      counter_cache_column = if options[:counter_cache]
+      counter_cache_is_advanced = options[:counter_cache].is_a?(Array) || options[:counter_cache].is_a?(Hash)
+      advanced_counter_cache_options =
+        options[:counter_caches] || (counter_cache_is_advanced ? options[:counter_cache] : nil)
+
+      counter_cache_column = if options[:counter_cache] && !counter_cache_is_advanced
         options[:counter_cache] == true ? 'children_count' : options[:counter_cache].to_s
       end
 
@@ -182,6 +186,16 @@ module Ancestry
         after_create :increase_parent_counter_cache, if: :has_parent?
         after_destroy :decrease_parent_counter_cache, if: :has_parent?
         after_update :update_parent_counter_cache
+      end
+
+      if advanced_counter_cache_options
+        configure_ancestry_counter_caches!(
+          advanced_counter_cache_options,
+          :ancestry_column => column.to_s,
+          :format_module => format_module,
+          :primary_key => :id,
+          :integer_pk => integer_pk
+        )
       end
 
       if options[:touch]

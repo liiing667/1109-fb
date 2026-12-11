@@ -167,6 +167,7 @@ Model.rebuild_depth_cache!          # depth cache
 Model.rebuild_parent_id_cache!      # parent_id cache
 Model.rebuild_root_id_cache!        # root_id cache
 Model.rebuild_counter_cache!        # counter cache
+Model.rebuild_ancestry_counter_caches! # predicate-aware counter caches
 
 # SQL alternatives (faster, single query):
 Model.rebuild_depth_cache_sql!
@@ -227,6 +228,55 @@ Rebuild after bulk changes:
 
 ```ruby
 Model.rebuild_counter_cache!
+```
+
+### Predicate-aware counter caches
+
+The legacy option maintains one unconditional direct-child count with small
+increment/decrement updates.  For two displays such as all direct materials and
+only public materials, declare `counter_caches`:
+
+```ruby
+has_ancestry(
+  counter_caches: [
+    { column: :materials_count },
+    { column: :public_materials_count, where: { published: true } }
+  ]
+)
+```
+
+Predicates accept a Hash condition, a SQL String (`condition:`), a callable
+scope (`scope:`), or an ActiveRecord relation.  The same definitions can be
+supplied as a Hash through `counter_cache`:
+
+```ruby
+has_ancestry counter_cache: {
+  materials_count: true,
+  public_materials_count: { published: true }
+}
+```
+
+After each create/update/destroy, Ancestry recomputes the configured counts for
+only the old and new parent ids and writes one bounded `CASE` update per
+reconciliation.  A combined move plus visibility change therefore cannot
+apply two independent deltas to the same conditional count.  Counter writes
+run in the record transaction and roll back when the save or a later callback
+fails.
+
+Repair only affected directories after bulk SQL or a stale connection/cache:
+
+```ruby
+Section.rebuild_ancestry_counter_caches!([old_section.id, new_section.id])
+section.rebuild_ancestry_counter_caches!
+Section.rebuild_ancestry_counter_caches! # all nodes
+```
+
+For a read that must bypass a stale integer attribute on a long-lived object:
+
+```ruby
+section.children.count
+section.children.where(published: true).count
+section.accurate_ancestry_counter_count(:public_materials_count)
 ```
 
 ## Touch Ancestors

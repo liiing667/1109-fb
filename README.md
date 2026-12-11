@@ -171,6 +171,9 @@ The `has_ancestry` method supports the following options:
                            false  Do not cache child count (default)
                            true   Cache child count in 'children_count'
                            String Cache child count in the column referenced
+    :counter_caches         Reconcile several direct-child counts from the real
+                           ancestry relation, including predicate counts such
+                           as only public children. See "Counter Cache".
     :update_strategy       How to update descendants nodes:
                            :ruby  All descendants are updated using the ruby algorithm. (default)
                                   This triggers update callbacks for each descendant node

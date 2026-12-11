@@ -307,6 +307,43 @@ module Ancestry
       fixed
     end
 
+    # Configuration and bounded reconciliation for predicate-aware counter caches.
+    #
+    # These methods are installed by `HasAncestry#has_ancestry` when the
+    # `counter_caches` option (or an Array/Hash `counter_cache` option) is used.
+    def ancestry_counter_cache_config
+      @ancestry_counter_cache_config
+    end
+
+    def configure_ancestry_counter_caches!(definitions, config)
+      specs = Ancestry::CounterCacheSync.normalize(definitions)
+      return if specs.empty?
+
+      @ancestry_counter_cache_definitions = specs
+      @ancestry_counter_cache_config = config.merge(:definitions => specs)
+
+      after_create :sync_ancestry_counter_caches
+      after_update :sync_ancestry_counter_caches
+      after_destroy :sync_ancestry_counter_caches
+      before_destroy :capture_ancestry_counter_destroy_context, prepend: true
+    end
+
+    # Reconcile all configured counter columns.
+    #
+    # With no arguments every persisted directory is considered.  Pass one or
+    # more parent ids after a bulk operation or a cross-connection repair to
+    # limit reads and writes to the directories actually affected.
+    def rebuild_ancestry_counter_caches!(parent_ids = nil)
+      config = ancestry_counter_cache_config
+      raise Ancestry::AncestryException, I18n.t("ancestry.invalid_counter_cache_definitions") unless config
+
+      if parent_ids.nil?
+        Ancestry::CounterCacheSync.rebuild_all(ancestry_base_class, config)
+      else
+        Ancestry::CounterCacheSync.reconcile(ancestry_base_class, config, Array(parent_ids))
+      end
+    end
+
     # Static helpers for callback methods.
     # Builder generates thin wrappers that delegate here with baked-in column.
 

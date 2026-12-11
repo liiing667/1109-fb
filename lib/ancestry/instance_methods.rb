@@ -80,6 +80,28 @@ module Ancestry
       defined?(@disable_ancestry_callbacks) && @disable_ancestry_callbacks
     end
 
+    # Capture the current parent before DELETE so a stale Ruby object loaded
+    # before another connection moved the row still repairs the real parent.
+    def capture_ancestry_counter_destroy_context
+      Ancestry::CounterCacheSync.capture_destroy_context(self)
+    end
+
+    # Reconcile predicate-aware counters for the old/new parent directories.
+    def sync_ancestry_counter_caches
+      Ancestry::CounterCacheSync.sync_record(self)
+    end
+
+    # Recalculate this directory's configured counter columns from the live
+    # child relations instead of reading the cached integer attributes.
+    def accurate_ancestry_counter_count(column)
+      Ancestry::CounterCacheSync.live_count(self, column)
+    end
+
+    # Repair only this directory's configured counter columns.
+    def rebuild_ancestry_counter_caches!
+      self.class.rebuild_ancestry_counter_caches!([id])
+    end
+
     private
 
     # works with after save context (hence before_last_save)

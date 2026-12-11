@@ -10,6 +10,9 @@ en:
     option_must_be_hash: "Options for has_ancestry must be in a hash."
     unknown_option: "Unknown option for has_ancestry: %{key} => %{value}."
     unknown_format: "Unknown ancestry format: %{value}."
+    invalid_counter_cache_definitions: "Invalid counter cache definitions. Use a column name, a hash of column names to predicates, or an array of counter cache definitions."
+    invalid_counter_predicate: "Invalid predicate for counter cache column %{column}. Use true, a Hash, a SQL String, a Proc, or an ActiveRecord::Relation."
+    unknown_counter_cache_column: "Counter cache column %{column} is not configured for this ancestry model."
 
     exclude_self: "%{class_name} cannot be a descendant of itself."
     cannot_delete_descendants: "Cannot delete record because it has descendants."
