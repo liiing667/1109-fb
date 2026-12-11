@@ -7,6 +7,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com//), and thi
 ## [Unreleased] - TBD
 
 - Add Ruby 4.0 to build matrix ([#238])
+- Calculate business time from effective duty intervals as real time-zone
+  instants, correctly handling DST fall-back/repeated hours and
+  spring-forward/skipped hours; make forward deadlines and reverse durations
+  use the same interval calendar and support overnight duty intervals.
 
 ## [0.13.0] - 2022-06-26
 

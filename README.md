@@ -209,6 +209,23 @@ this is just the first place you encountered it.
 
 Timezone relative date handling gets more and more complicated every time you look at it and takes a long time before it starts to seem simple again.
 
+## DST and effective duty intervals
+
+Configured opening and closing times are local wall-clock times in the time
+zone of the `Time` or `ActiveSupport::TimeWithZone` being calculated.  The
+calculator materializes each configured daily duty interval as real instants
+and measures the overlap with those intervals.  Thus a fall-back day whose
+wall clock repeats an hour contributes the extra real hour, while a
+spring-forward day whose wall clock skips an hour does not count it.
+
+`business_time_until` and `N.business_hours.after/before` use the same interval
+calendar, so a forward deadline can be reversed to the same business duration.
+Overnight intervals are supported when the configured closing time is earlier
+than the opening time (for example `sun: ["22:00", "02:00"]`).  Holidays and
+per-call `holidays:` options close whole dates.  Long ranges are processed one
+effective interval at a time; they are not converted into a loop over every
+minute or hour.
+
 ## Integration with the Holidays gem
 
 Chris Wise wrote up a great article[http://murmurinfo.wordpress.com/2012/01/11/handling-holidays-and-business-hours/]
