@@ -53,15 +53,26 @@ module ActiveType
 
       def build(name, type, options)
         validate_attribute_name!(name)
-        options.assert_valid_keys(:default)
+        options.assert_valid_keys(:default, :depends_on)
         deprecate_non_frozen_defaults(options[:default], name)
         add_virtual_column(name, type, options)
+        register_dependent_defaults(name, options[:depends_on])
         build_reader(name)
         build_writer(name)
         build_dirty_tracking_methods(name)
       end
 
       private
+
+      # Remember which other attributes a default depends on, so the default
+      # can be recomputed when one of its dependencies is assigned a new value.
+      def register_dependent_defaults(name, depends_on)
+        Array.wrap(depends_on).each do |dependency|
+          dependency = dependency.to_s
+          dependents = @owner.virtual_attribute_dependents_hash[dependency] || []
+          @owner.virtual_attribute_dependents_hash = @owner.virtual_attribute_dependents_hash.merge(dependency => (dependents + [name.to_s]).uniq)
+        end
+      end
 
       def add_virtual_column(name, type, options)
         type_caster = TypeCaster.get(type)
@@ -153,6 +164,8 @@ module ActiveType
       include ActiveType::VirtualAttributes::Serialization
       class_attribute :virtual_columns_hash
       self.virtual_columns_hash = {}
+      class_attribute :virtual_attribute_dependents_hash
+      self.virtual_attribute_dependents_hash = {}
 
       if respond_to?(:attributes_for_inspect)
         # 7.1 had [:id] as a default, we want a consistent default across all versions
@@ -174,6 +187,10 @@ module ActiveType
       @virtual_attributes_cache = {}
       @virtual_attributes = VirtualAttributes.deep_dup(virtual_attributes)
       @virtual_attributes_were = VirtualAttributes.deep_dup(virtual_attributes_were)
+      @virtual_default_evaluation_stack = nil
+      if @virtual_attribute_dependents
+        @virtual_attribute_dependents = @virtual_attribute_dependents.transform_values(&:dup)
+      end
 
       super
     end
@@ -194,6 +211,7 @@ module ActiveType
       if self.singleton_class._has_virtual_column?(name)
         read_virtual_attribute(name)
       else
+        track_virtual_attribute_dependency(name.to_s)
         yield
       end
     end
@@ -202,7 +220,9 @@ module ActiveType
       if self.singleton_class._has_virtual_column?(name)
         write_virtual_attribute(name, value)
       else
-        yield
+        result = yield
+        invalidate_dependent_virtual_attributes(name)
+        result
       end
     end
 
@@ -274,12 +294,17 @@ module ActiveType
 
     def read_virtual_attribute(name)
       name = name.to_s
+      track_virtual_attribute_dependency(name)
       if virtual_attributes_cache.has_key?(name)
         virtual_attributes_cache[name]
       else
         virtual_attributes_cache[name] = begin
           virtual_column = self.singleton_class._virtual_column(name)
-          raw_value = virtual_attributes.fetch(name) { virtual_column.default_value(self) }
+          raw_value = if virtual_attributes.has_key?(name)
+            virtual_attributes[name]
+          else
+            evaluate_virtual_default(name, virtual_column)
+          end
           virtual_column.type_cast(raw_value)
         end
       end
@@ -289,6 +314,7 @@ module ActiveType
       name = name.to_s
       virtual_attributes_cache.delete(name)
       virtual_attributes[name] = value
+      invalidate_dependent_virtual_attributes(name)
     end
 
     def attributes_for_inspect
@@ -317,6 +343,56 @@ module ActiveType
 
     private
 
+    # While a default is being evaluated, every virtual attribute that is read
+    # is remembered as a dependency of the attribute whose default is being
+    # computed. When such a dependency is assigned a new value later, the
+    # dependent default is recomputed on its next read.
+    def track_virtual_attribute_dependency(name)
+      if (stack = @virtual_default_evaluation_stack) && stack.any?
+        dependent = stack.last
+        if dependent != name
+          @virtual_attribute_dependents ||= {}
+          dependents = (@virtual_attribute_dependents[name] ||= [])
+          dependents << dependent unless dependents.include?(dependent)
+        end
+      end
+    end
+
+    def evaluate_virtual_default(name, virtual_column)
+      (@virtual_default_evaluation_stack ||= []).push(name)
+      begin
+        virtual_column.default_value(self)
+      ensure
+        @virtual_default_evaluation_stack.pop
+      end
+    end
+
+    # Invalidate cached defaults that depend on the given attribute, so they
+    # are recomputed lazily on their next read. Values that were explicitly
+    # assigned (including nil) belong to the user and are never replaced by a
+    # default. Defaults that do not depend on the changed attribute are not
+    # recomputed.
+    def invalidate_dependent_virtual_attributes(name, seen = nil)
+      name = name.to_s
+      dependents = []
+      if (declared = self.singleton_class._virtual_attribute_dependents(name))
+        dependents.concat(declared)
+      end
+      if @virtual_attribute_dependents && (tracked = @virtual_attribute_dependents[name])
+        dependents.concat(tracked)
+      end
+      return if dependents.empty?
+
+      seen ||= { name => true }
+      dependents.each do |dependent|
+        next if seen[dependent]
+        seen[dependent] = true
+        next if virtual_attributes.has_key?(dependent)
+        virtual_attributes_cache.delete(dependent)
+        invalidate_dependent_virtual_attributes(dependent, seen)
+      end
+    end
+
     if ActiveRecord::Base.private_method_defined?(:attribute_names_for_serialization)
       def attribute_names_for_serialization
         super + self.class._virtual_column_names
@@ -334,6 +410,10 @@ module ActiveType
             raise MissingAttributeError.new("Undefined attribute '#{name}'")
           end
         end
+      end
+
+      def _virtual_attribute_dependents(name)
+        virtual_attribute_dependents_hash[name.to_s]
       end
 
       def _virtual_column_names

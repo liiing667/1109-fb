@@ -2,6 +2,10 @@
 
 All notable changes to this project will be documented in this file.
 
+## Unreleased
+
+* Added: Virtual attribute defaults now track their dependencies. When an attribute that a default depends on is assigned a new value, the default is recomputed on its next read, unless the attribute was explicitly assigned (including an explicit `nil`). Dependencies on other attributes are detected automatically while the default is evaluated; additional dependencies can be declared with `depends_on:`.
+
 ## 2.8.0 (2026-01-22)
 * Added: Add support `attributes_for_inspect` on ActiveType::Object.
   Tanks to @makmic.

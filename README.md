@@ -204,6 +204,52 @@ SignIn.new(email: "tobias@example.org").nickname # "tobias"
 SignIn.new(email: "tobias@example.org", :nickname => "kratob").nickname # "kratob"
 ```
 
+When a default is computed, ActiveType remembers which attributes were read
+while evaluating it. When one of those attributes is assigned a new value
+later, the default is recomputed on the next read:
+
+```ruby
+sign_in = SignIn.new(email: "tobias@example.org")
+sign_in.nickname # "tobias"
+sign_in.email = "kra@example.org"
+sign_in.nickname # "kra"
+```
+
+A value that was assigned explicitly is never replaced by a default. This
+includes values that were explicitly cleared by assigning `nil`, which is not
+the same as never assigning the attribute at all:
+
+```ruby
+sign_in.nickname = "kratob"
+sign_in.email = "tobias@example.org"
+sign_in.nickname # "kratob"
+
+sign_in.nickname = nil
+sign_in.email = "kra@example.org"
+sign_in.nickname # nil
+```
+
+Defaults that do not depend on the changed attribute are not recomputed.
+
+If a default depends on something that is not an attribute read (e.g. an
+association, an external service or a method that reads state indirectly),
+declare the dependency explicitly with `:depends_on`:
+
+```ruby
+class ApplicationForm < ActiveType::Object
+
+  attribute :source, :string
+  attribute :shift, :string
+  attribute :category, :string
+  attribute :reply_date, :date, default: proc { compute_reply_date }, depends_on: [:source, :shift, :category]
+
+end
+```
+
+Assigning a new value to any of the declared dependencies recomputes the
+default on its next read, unless the attribute was explicitly assigned in the
+meantime.
+
 ### Overriding accessors
 
 You can override attribute getters and setters using `super`:

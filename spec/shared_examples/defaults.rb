@@ -60,6 +60,92 @@ shared_examples_for "a class accepting attribute defaults" do |klass|
     expect(subject.static_string).to eq(nil)
   end
 
+  context 'with dependent defaults' do
+
+    subject do
+      Class.new(klass) do
+        attribute :source, :string
+        attribute :shift, :string
+        attribute :reply_date, :string, :default => proc { "reply for #{source}" }
+        attribute :summary, :string, :default => proc { "summary: #{reply_date}" }
+        attribute :declared, :string, :default => proc { "computed #{@computed_counter = @computed_counter.to_i + 1}" }, :depends_on => [:source]
+        attribute :independent, :string, :default => proc { "independent #{@independent_counter = @independent_counter.to_i + 1}" }
+      end.new
+    end
+
+    it 'recomputes a default when an attribute it has read changes' do
+      expect(subject.reply_date).to eq('reply for ')
+      subject.source = 'web'
+      expect(subject.reply_date).to eq('reply for web')
+    end
+
+    it 'recomputes a default when a dependency declared via :depends_on changes' do
+      expect(subject.declared).to eq('computed 1')
+      subject.source = 'web'
+      expect(subject.declared).to eq('computed 2')
+    end
+
+    it 'recomputes defaults that depend on other defaults' do
+      expect(subject.summary).to eq('summary: reply for ')
+      subject.source = 'web'
+      expect(subject.summary).to eq('summary: reply for web')
+    end
+
+    it 'does not recompute defaults that do not depend on the changed attribute' do
+      expect(subject.independent).to eq('independent 1')
+      subject.source = 'web'
+      expect(subject.independent).to eq('independent 1')
+    end
+
+    it 'does not overwrite an explicitly assigned value when a dependency changes' do
+      expect(subject.reply_date).to eq('reply for ')
+      subject.reply_date = 'manual'
+      subject.source = 'web'
+      expect(subject.reply_date).to eq('manual')
+    end
+
+    it 'does not overwrite an explicitly assigned value when a declared dependency changes' do
+      expect(subject.declared).to eq('computed 1')
+      subject.declared = 'manual'
+      subject.source = 'web'
+      expect(subject.declared).to eq('manual')
+    end
+
+    it 'does not bring back the default when the attribute was explicitly cleared' do
+      expect(subject.reply_date).to eq('reply for ')
+      subject.reply_date = nil
+      subject.source = 'web'
+      expect(subject.reply_date).to be_nil
+    end
+
+    it 'distinguishes an explicitly cleared attribute from one that was never assigned' do
+      subject.reply_date = nil
+      expect(subject.reply_date).to be_nil
+      expect(subject.summary).to eq('summary: reply for ')
+    end
+
+    it 'keeps assigned values when other attributes are assigned afterwards' do
+      subject.reply_date = 'manual'
+      subject.assign_attributes(:source => 'web', :shift => 'night')
+      expect(subject.reply_date).to eq('manual')
+    end
+
+    it 'evaluates defaults in the current time zone' do
+      klass = Class.new(ActiveType::Object) do
+        attribute :zone_name, :string
+        attribute :today, :date, :default => proc { Date.current }
+      end
+
+      Time.use_zone('Hawaii') do
+        record = klass.new
+        expect(record.today).to eq(Date.current)
+        record.zone_name = 'changed'
+        expect(record.today).to eq(Date.current)
+      end
+    end
+
+  end
+
   context 'deprecation for default option' do
     def deprecations_for
       _result, messages = collect_deprecations(ActiveType.deprecator) do
