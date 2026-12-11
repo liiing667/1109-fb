@@ -14,7 +14,7 @@ module Alba
   module Resource
     # @!parse include InstanceMethods
     # @!parse extend ClassMethods
-    INTERNAL_VARIABLES = {_attributes: {}, _key: nil, _key_for_collection: nil, _meta: nil, _transform_type: :none, _transforming_root_key: false, _key_transformation_cascade: true, _on_error: nil, _on_nil: nil, _layout: nil, _collection_key: nil, _helper: nil, _resource_methods: [], _select_arity: nil, _traits: {}}.freeze # rubocop:disable Layout/LineLength
+    INTERNAL_VARIABLES = {_attributes: {}, _key: nil, _key_for_collection: nil, _meta: nil, _transform_type: :none, _transforming_root_key: false, _key_transformation_cascade: true, _on_error: nil, _on_nil: nil, _layout: nil, _collection_key: nil, _collection_key_mode: :mixed, _helper: nil, _resource_methods: [], _select_arity: nil, _traits: {}}.freeze # rubocop:disable Layout/LineLength
     private_constant :INTERNAL_VARIABLES
 
     WITHIN_DEFAULT = Object.new.freeze
@@ -110,6 +110,13 @@ module Alba
       end
       alias to_h serializable_hash
 
+      # The way duplicated collection keys are serialized
+      #
+      # @return [Symbol] `:mixed`, `:grouped` or `:single`
+      def collection_key_mode
+        @_collection_key_mode || :mixed
+      end
+
       private
 
       def hash_from_traits(obj)
@@ -151,14 +158,41 @@ module Alba
 
       def serializable_hash_for_collection
         if @_collection_key
-          @object.to_h do |item|
-            k = item.public_send(@_collection_key)
-            key = Alba.regularize_key(k)
-            [key, attributes_to_hash(item, {})]
-          end
+          serializable_hash_with_collection_key
         else
           @object.map { |obj| attributes_to_hash(obj, {}) }
         end
+      end
+
+      def serializable_hash_with_collection_key
+        # The legacy behavior keeps the last item for a duplicated key. It is
+        # intentionally opt-in because it loses data.
+        return serializable_hash_with_last_collection_value if collection_key_mode == :single
+
+        always_array = collection_key_mode == :grouped
+        @object.each_with_object({}) do |item, hash|
+          key = collection_key_for(item)
+          value = attributes_to_hash(item, {})
+          add_collection_key_value(hash, key, value, always_array)
+        end
+      end
+
+      def serializable_hash_with_last_collection_value
+        @object.to_h { |item| [collection_key_for(item), attributes_to_hash(item, {})] }
+      end
+
+      def add_collection_key_value(hash, key, value, always_array)
+        if !hash.key?(key)
+          hash[key] = always_array ? [value] : value
+        elsif hash[key].is_a?(Array)
+          hash[key] << value
+        else
+          hash[key] = [hash[key], value]
+        end
+      end
+
+      def collection_key_for(item)
+        Alba.regularize_key(item.public_send(@_collection_key))
       end
 
       # @return [String]
@@ -312,6 +346,30 @@ module Alba
     # Class methods
     module ClassMethods
       attr_reader(*INTERNAL_VARIABLES.keys)
+
+      GROUPED_COLLECTION_KEY_OPTIONS = %i[group grouped multiple array].freeze
+      MIXED_COLLECTION_KEY_OPTIONS = %i[allow_duplicates preserve_duplicates keep_duplicates duplicates].freeze
+      SINGLE_COLLECTION_KEY_OPTIONS = %i[single legacy].freeze
+      COLLECTION_KEY_MODE_ALIASES = {
+        auto: :mixed,
+        mixed: :mixed,
+        preserve: :mixed,
+        keep: :mixed,
+        multiple: :grouped,
+        group: :grouped,
+        grouped: :grouped,
+        array: :grouped,
+        arrays: :grouped,
+        all: :grouped,
+        single: :single,
+        scalar: :single,
+        scalars: :single,
+        unique: :single,
+        last: :single,
+        replace: :single,
+        overwrite: :single
+      }.freeze
+      private_constant :GROUPED_COLLECTION_KEY_OPTIONS, :MIXED_COLLECTION_KEY_OPTIONS, :SINGLE_COLLECTION_KEY_OPTIONS, :COLLECTION_KEY_MODE_ALIASES
 
       # This `method_added` is used for defining "resource methods"
       def method_added(method_name)
@@ -541,10 +599,49 @@ module Alba
       # Sets key for collection serialization
       #
       # @param key [String, Symbol]
-      # @return [void]
-      def collection_key(key)
+      # @param options [Hash] options for duplicated keys
+      # @option options [Boolean, nil] :unique
+      #   When `true`, the legacy behavior is used and the last item wins for a duplicated key.
+      #   When `false`, every key is serialized as an Array.
+      #   When omitted, a duplicated key is serialized as an Array and a unique key keeps its single value.
+      # @option options [Symbol, nil] :mode
+      #   `:mixed` (default), `:grouped` or `:single`.
+      # @return [Symbol, nil] the collection key
+      def collection_key(key = nil, **options)
+        if key.nil?
+          return @_collection_key if options.empty?
+
+          raise ArgumentError, 'Collection key must be given'
+        end
+
         @_collection_key = key.to_sym
+        @_collection_key_mode = resolve_collection_key_mode(options)
+        @_collection_key
       end
+
+      # The way duplicated collection keys are serialized
+      #
+      # @return [Symbol] `:mixed`, `:grouped` or `:single`
+      def collection_key_mode
+        @_collection_key_mode || :mixed
+      end
+
+      def resolve_collection_key_mode(options)
+        mode = options[:mode] || options[:values] || options[:on_duplicate]
+        if mode
+          return COLLECTION_KEY_MODE_ALIASES.fetch(mode.to_sym) do
+            raise ArgumentError, "Unknown collection key mode: #{mode}"
+          end
+        end
+
+        return options[:unique] ? :single : :grouped unless options[:unique].nil?
+        return :grouped if GROUPED_COLLECTION_KEY_OPTIONS.any? { |option| options[option] }
+        return :mixed if MIXED_COLLECTION_KEY_OPTIONS.any? { |option| options[option] }
+        return :single if SINGLE_COLLECTION_KEY_OPTIONS.any? { |option| options[option] }
+
+        :mixed
+      end
+      private :resolve_collection_key_mode
 
       # Set error handler
       # Defaults to raising errors when no handler is set.

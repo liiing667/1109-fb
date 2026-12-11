@@ -19,6 +19,7 @@ module Alba
       def as_json: (?generic_hash, ?root_key: root_key_type, ?meta: generic_hash) -> serializable_hash_type
       def serializable_hash: () -> serializable_hash_type
       alias to_h serializable_hash
+      def collection_key_mode: () -> Symbol
     end
 
     interface _ClassMethods
@@ -44,7 +45,9 @@ module Alba
       def layout: (?file: String?, ?inline: Proc?) -> Alba::Layout
       def transform_keys: (Symbol | String, ?root: bool, ?cascade: bool) -> bool
       def transform_keys!: (Symbol | String) -> untyped
-      def collection_key: (Symbol | String) -> Symbol
+      def collection_key: (?(Symbol | String), **untyped) -> key_type
+      def collection_key_mode: () -> Symbol
+      def resolve_collection_key_mode: (Hash[Symbol, untyped]) -> Symbol
       def on_error: (?( :raise | :ignore | :nullify | nil) handler) ?{ (*untyped) [self: InstanceMethods] -> untyped } -> (Proc | :raise | :ignore | :nullify)?
       def validated_error_handler: ((:raise | :ignore | :nullify | nil) handler) -> (:raise | :ignore | :nullify)?
       def on_nil: () ?{ (*untyped) [self: InstanceMethods] -> untyped } -> instance_proc?
@@ -58,6 +61,8 @@ module Alba
       @params: generic_hash
       @within: untyped
       @with_traits: Symbol | Array[Symbol] | nil
+      @_collection_key: key_type
+      @_collection_key_mode: Symbol
 
       def initialize: (untyped, ?params: generic_hash, ?within: within, ?with_traits: Symbol | Array[Symbol] | nil) -> void
       include _InstanceMethods
@@ -66,7 +71,11 @@ module Alba
       def serialize_with: (untyped) -> String
       def hash_with_metadata: (generic_hash, generic_hash) -> generic_hash
       def _metadata: (metadata_proc?, generic_hash) -> generic_hash
-      def serializable_hash_for_collection: () -> (Array[generic_hash] | Hash[root_key_type, generic_hash])
+      def serializable_hash_for_collection: () -> (Array[generic_hash] | Hash[root_key_type, generic_hash | Array[generic_hash]])
+      def serializable_hash_with_collection_key: () -> Hash[root_key_type, generic_hash | Array[generic_hash]]
+      def serializable_hash_with_last_collection_value: () -> Hash[root_key_type, generic_hash]
+      def add_collection_key_value: (untyped, untyped, untyped, bool) -> void
+      def collection_key_for: (untyped) -> key_type
       def fetch_key: () -> root_key_type
       def _key_for_collection: () -> root_key_type
       def _key: () -> root_key_type
@@ -113,6 +122,11 @@ module Alba
     end
 
     module ClassMethods
+      GROUPED_COLLECTION_KEY_OPTIONS: Array[Symbol]
+      MIXED_COLLECTION_KEY_OPTIONS: Array[Symbol]
+      SINGLE_COLLECTION_KEY_OPTIONS: Array[Symbol]
+      COLLECTION_KEY_MODE_ALIASES: Hash[Symbol, Symbol]
+
       @_attributes: Hash[Symbol | String, attribute]
       @_key: class_key_type
       @_key_for_collection: class_key_type
@@ -124,6 +138,7 @@ module Alba
       @_on_nil: instance_proc?
       @_layout: Layout?
       @_collection_key: key_type
+      @_collection_key_mode: Symbol
       @_helper: Module?
       @_resource_methods: Array[Symbol]
       @_select_arity: Integer?

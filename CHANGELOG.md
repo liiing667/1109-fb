@@ -6,6 +6,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `collection_key` now supports duplicated keys without losing items. Duplicated values are grouped into an Array, while `group: true` or `unique: false` always returns Arrays and `unique: true` keeps the legacy last-value-wins behavior. `Alba.serialize` and `Alba.hashify` use the same behavior when given a resource with `collection_key`.
+
 ## 4.0.3 2026-11-07
 
 ### Fixed

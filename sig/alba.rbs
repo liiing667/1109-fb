@@ -10,7 +10,7 @@ module Alba
   type resource_class = _ResourceClass
   type with_type = :inference | Class | ^(untyped) -> resource_class
   type within = generic_hash | Array[Symbol | String] | Symbol | bool | nil | Object
-  type serializable_hash_type = generic_hash | Array[generic_hash] | Hash[root_key_type, generic_hash] | Hash[root_key_type, Array[generic_hash]]
+  type serializable_hash_type = generic_hash | Array[generic_hash] | Hash[root_key_type, generic_hash] | Hash[root_key_type, Array[generic_hash]] | Hash[root_key_type, generic_hash | Array[generic_hash]]
 
   interface _ResourceClass
     include Resource::_ClassMethods
@@ -49,7 +49,7 @@ module Alba
   def self.backend=: (backend_type) -> void
   def self.encoder=: (encoder_type) -> void
   def self.serialize: (?untyped object, ?with: with_type, ?root_key: root_key_type) ?{ () [self: singleton(Resource)] -> void } -> String
-  def self.hashify: (?untyped object, ?with: with_type, ?root_key: root_key_type) ?{ () [self: singleton(Resource)] -> void } -> (serializable_hash_type | Array[serializable_hash_type] | Hash[root_key_type, Array[serializable_hash_type]])
+  def self.hashify: (?untyped object, ?with: with_type, ?root_key: root_key_type) ?{ () [self: singleton(Resource)] -> void } -> (serializable_hash_type | Array[serializable_hash_type] | Hash[root_key_type, Array[serializable_hash_type]] | Hash[root_key_type, serializable_hash_type])
   def self.collection?: (Object? object) -> bool
   def self.inflector=: (:default | :active_support | :dry | inflector_type) -> void
   def self.resource_class: (?helper: Module?, ?key_transformation: transform_type) ?{ () [self: singleton(Resource)] -> void } -> resource_class
@@ -70,7 +70,10 @@ module Alba
   def self.try_oj: (mode: Symbol) -> encoder_type
   def self.try_active_support: () -> encoder_type
   def self.default_encoder: () -> encoder_type
-  def self.hashify_collection: (Enumerable[untyped], with_type, root_key_type) ?{ () [self: singleton(Resource)] -> void } -> (Array[serializable_hash_type] | Hash[root_key_type, Array[serializable_hash_type]])
+  def self.hashify_collection: (Enumerable[untyped], with_type, root_key_type) ?{ () [self: singleton(Resource)] -> void } -> (Array[serializable_hash_type] | Hash[root_key_type, Array[serializable_hash_type]] | Hash[root_key_type, serializable_hash_type])
+  def self.resource_hash: (untyped, with_type) ?{ () [self: singleton(Resource)] -> void } -> serializable_hash_type
+  def self.collection_resource_class: (Enumerable[untyped], with_type) ?{ () [self: singleton(Resource)] -> void } -> untyped
+  def self.collection_key_resource?: (untyped) -> bool
   def self.validate_inflector: (_Inflector) -> _Inflector
   def self.reset_transform_keys: () -> Hash[transform_type, Hash[String | Symbol, key_type]]
   def self.resolved_default_superclass: () -> untyped

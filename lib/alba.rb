@@ -297,13 +297,34 @@ module Alba
     end
 
     def hashify_collection(collection, with, root_key, &block)
-      array = collection.map do |obj|
-        resource = resource_for(obj, with: with, &block)
-        raise Alba::Error if resource.nil?
-
-        resource.to_h
+      resource_class = collection_resource_class(collection, with, &block)
+      if collection_key_resource?(resource_class)
+        hash = resource_class.new(collection).to_h
+        return root_key ? {root_key => hash} : hash
       end
+
+      array = collection.map { |obj| resource_hash(obj, with, &block) }
       root_key ? {root_key => array} : array
+    end
+
+    def resource_hash(obj, with, &block)
+      resource = resource_for(obj, with: with, &block)
+      raise Alba::Error if resource.nil?
+
+      resource.to_h
+    end
+
+    def collection_resource_class(collection, with, &block)
+      return resource_class(&block) if block
+      return with if with.is_a?(Class)
+      return unless with == :inference && collection.is_a?(Array) && !collection.empty?
+
+      klass = collection.first.class
+      infer_resource_class(klass.name) if collection.all? { |item| item.class == klass }
+    end
+
+    def collection_key_resource?(resource_class)
+      resource_class.is_a?(Class) && resource_class.respond_to?(:_collection_key) && !!resource_class.public_send(:_collection_key)
     end
 
     def validate_inflector(inflector)

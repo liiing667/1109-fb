@@ -1575,7 +1575,48 @@ UserResource.new([user1, user2]).serialize
 
 In the snippet above, `collection_key :id` specifies the key used for the key of the collection hash. In this example it's `:id`.
 
-Make sure that collection key is unique for the collection.
+A collection key does not have to be unique. When multiple items share the same
+collection key, all of them are kept in an Array under that key:
+
+```ruby
+user2_revision = User.new(2, 'Masafumi (revised)')
+
+UserResource.new([user1, user2, user2_revision]).serialize
+# => '{"1":{"id":1,"name":"John"},"2":[{"id":2,"name":"Masafumi"},{"id":2,"name":"Masafumi (revised)"}]}'
+```
+
+This mixed representation keeps the existing single-value shape for keys that
+occur once. If you need every value to be an Array, use `group: true` (or
+`unique: false`):
+
+```ruby
+class GroupedUserResource
+  include Alba::Resource
+
+  collection_key :id, group: true
+
+  attributes :id, :name
+end
+
+GroupedUserResource.new([user1, user2, user2_revision]).serialize
+# => '{"1":[{"id":1,"name":"John"}],"2":[{"id":2,"name":"Masafumi"},{"id":2,"name":"Masafumi (revised)"}]}'
+```
+
+For backwards compatibility, `unique: true` keeps the legacy behavior where a
+duplicated key keeps only the last item:
+
+```ruby
+class LastUserResource
+  include Alba::Resource
+
+  collection_key :id, unique: true
+
+  attributes :id, :name
+end
+
+LastUserResource.new([user1, user2, user2_revision]).serialize
+# => '{"1":{"id":1,"name":"John"},"2":{"id":2,"name":"Masafumi (revised)"}}'
+```
 
 ### Layout
 
