@@ -61,6 +61,7 @@ end
 ActiveRecord::Base.connection.instance_eval do
   ActiveRecord::Migration.drop_table :users, if_exists: true
   ActiveRecord::Migration.drop_table :documents, if_exists: true
+  ActiveRecord::Migration.drop_table :application_reports, if_exists: true
 
   create_table :users do |t|
     t.string :sex
@@ -83,6 +84,15 @@ ActiveRecord::Base.connection.instance_eval do
     t.integer :status
     t.timestamps null: true
   end
+
+  create_table :application_reports do |t|
+    t.string :handling_method
+    t.boolean :archived, null: false, default: false
+    t.datetime :created_at
+    t.datetime :updated_at
+  end
+
+  add_index :application_reports, :handling_method, name: 'index_application_reports_on_handling_method'
 end
 
 class BaseEntity < ActiveRecord::Base
@@ -96,6 +106,18 @@ class Document < BaseEntity
   belongs_to :user
 
   enumerize :status, in: {draft: 1, release: 2}
+end
+
+class ApplicationReport < ActiveRecord::Base
+  self.table_name = 'application_reports'
+
+  default_scope -> { where(archived: false) }
+
+  enumerize :handling_method, in: %w[online counter field], scope: true
+
+  scope :created_between, ->(start_at, finish_at) do
+    where(created_at: start_at..finish_at)
+  end
 end
 
 module RoleEnum
@@ -428,14 +450,20 @@ class ActiveRecordTest < Minitest::Spec
     expect(User.with_status(:blocked)).must_equal [user_2]
     expect(User.with_status(:active, :blocked).to_set).must_equal [user_1, user_2].to_set
 
-    expect(User.without_status(:active)).must_equal [user_2]
-    expect(User.without_status(:active, :blocked)).must_equal []
+    # user_3 has no status. NULL means "never scheduled" and is retained by
+    # negated report filters rather than being removed by SQL's NOT IN logic.
+    expect(User.without_status(:active).to_set).must_equal [user_2, user_3].to_set
+    expect(User.without_status(:active, :blocked)).must_equal [user_3]
 
     expect(User.male).must_equal [user_3]
     expect(User.pro).must_equal [user_3]
 
     expect(User.not_male.to_set).must_equal [user_1, user_2].to_set
     expect(User.not_pro.to_set).must_equal [user_1, user_2].to_set
+
+    unset_sex_user = User.create!(skill: :noob)
+    expect(User.not_male.pluck(:id).sort).must_equal [user_1.id, user_2.id, unset_sex_user.id].sort
+    expect(User.not_female.pluck(:id).sort).must_equal [user_3.id, unset_sex_user.id].sort
   end
 
   it 'ignores not enumerized values that passed to the scope method' do
@@ -855,5 +883,148 @@ class ActiveRecordTest < Minitest::Spec
     
     expect(users[2].sex).must_equal 'female'
     expect(users[2].status).must_equal 'blocked'
+  end
+
+  describe 'SQL report negation semantics' do
+    def insert_application_report(id, handling_method, created_at)
+      quoted_method = ActiveRecord::Base.connection.quote(handling_method)
+      quoted_created_at = ActiveRecord::Base.connection.quote(created_at)
+      quoted_archived = ActiveRecord::Base.connection.quote(false)
+
+      ActiveRecord::Base.connection.insert(<<~SQL)
+        INSERT INTO application_reports
+          (id, handling_method, archived, created_at, updated_at)
+        VALUES
+          (#{id}, #{quoted_method}, #{quoted_archived}, #{quoted_created_at}, #{quoted_created_at})
+      SQL
+
+      id
+    end
+
+    def active_archived_predicate
+      "archived = #{ActiveRecord::Base.connection.quote(false)}"
+    end
+
+    before do
+      ApplicationReport.unscoped.delete_all
+
+      @unset_id = insert_application_report(101, nil, '2026-12-01 09:00:00')
+      @legacy_mail_id = insert_application_report(102, 'legacy_mail', '2026-12-01 10:00:00')
+      @legacy_phone_id = insert_application_report(103, 'legacy_phone', '2026-12-01 11:00:00')
+      @old_field_id = insert_application_report(104, 'field', '2025-01-01 00:00:00')
+
+      @online = ApplicationReport.create!(
+        handling_method: :online,
+        created_at: '2026-12-02 09:00:00'
+      )
+      @counter = ApplicationReport.create!(
+        handling_method: :counter,
+        created_at: '2026-12-02 10:00:00'
+      )
+      @field = ApplicationReport.create!(
+        handling_method: :field,
+        created_at: '2026-12-02 11:00:00'
+      )
+      @archived_online = ApplicationReport.create!(
+        handling_method: :online,
+        archived: true,
+        created_at: '2026-12-02 12:00:00'
+      )
+    end
+
+    it 'keeps NULL and unmigrated labels in a multi-value negative filter' do
+      relation = ApplicationReport.without_handling_method(:online, :counter)
+      sql = relation.to_sql
+
+      expect(sql).must_match(/NOT IN/i)
+      expect(sql).must_match(/IS NULL/i)
+
+      expected_ids = [
+        @unset_id,
+        @legacy_mail_id,
+        @legacy_phone_id,
+        @old_field_id,
+        @field.id
+      ].sort
+
+      expect(relation.pluck(:id).sort).must_equal expected_ids
+
+      raw_ids = ActiveRecord::Base.connection.select_values(<<~SQL).map(&:to_i)
+        SELECT id
+        FROM application_reports
+        WHERE #{active_archived_predicate}
+          AND (
+            handling_method IS NULL
+            OR handling_method NOT IN ('online', 'counter')
+          )
+        ORDER BY id
+      SQL
+
+      expect(relation.order(:id).pluck(:id)).must_equal raw_ids
+      expect(relation.count).must_equal raw_ids.size
+    end
+
+    it 'composes with a custom date scope and the default scope' do
+      relation = ApplicationReport
+        .without_handling_method(:online, :counter)
+        .created_between(Time.utc(2026, 12, 1), Time.utc(2026, 12, 31, 23, 59, 59))
+
+      expect(relation.pluck(:id).sort).must_equal(
+        [@unset_id, @legacy_mail_id, @legacy_phone_id, @field.id].sort
+      )
+
+      expect(relation.to_sql).must_match(/created_at/i)
+      expect(relation.to_sql).must_match(/archived/i)
+    end
+
+    it 'uses the same SQL predicate for the requested page and total count' do
+      bulk_rows = (1000...1250).map do |id|
+        {
+          id: id,
+          handling_method: 'legacy_migration_tag',
+          archived: false,
+          created_at: '2026-12-03 00:00:00'
+        }
+      end
+      ApplicationReport.insert_all(bulk_rows)
+
+      relation = ApplicationReport
+        .without_handling_method(:online, :counter)
+        .order(:id)
+
+      page = relation.limit(20).offset(0)
+      page_sql = page.to_sql
+
+      expect(page_sql).must_match(/LIMIT 20/i)
+      expect(page_sql).must_match(/OFFSET 0/i)
+      expect(page.pluck(:id).size).must_equal 20
+
+      raw_page_ids = ActiveRecord::Base.connection.select_values(<<~SQL).map(&:to_i)
+        SELECT id
+        FROM application_reports
+        WHERE #{active_archived_predicate}
+          AND (
+            handling_method IS NULL
+            OR handling_method NOT IN ('online', 'counter')
+          )
+        ORDER BY id
+        LIMIT 20 OFFSET 0
+      SQL
+
+      expect(page.pluck(:id)).must_equal raw_page_ids
+
+      raw_count = ActiveRecord::Base.connection.select_value(<<~SQL).to_i
+        SELECT COUNT(*)
+        FROM application_reports
+        WHERE #{active_archived_predicate}
+          AND (
+            handling_method IS NULL
+            OR handling_method NOT IN ('online', 'counter')
+          )
+      SQL
+
+      expect(relation.count).must_equal raw_count
+      expect(raw_count).must_equal 255
+    end
   end
 end

@@ -333,11 +333,21 @@ User.with_role(:admin)
 # SELECT "users".* FROM "users" WHERE "users"."role" IN ('admin')
 
 User.without_role(:admin)
-# SELECT "users".* FROM "users" WHERE "users"."role" NOT IN ('admin')
+# SELECT "users".* FROM "users"
+# WHERE ("users"."role" NOT IN ('admin') OR "users"."role" IS NULL)
 
 User.having_status(:employed).with_role(:user, :admin)
 # SELECT "users".* FROM "users" WHERE "users"."status" IN (2) AND "users"."role" IN ('user', 'admin')
 ```
+
+Negated ActiveRecord scopes treat `NULL` as an unset value (for example, a
+report row that has never been assigned a handling method). Thus
+`without_role(:admin)` returns both rows with another explicit role and rows
+whose role is `NULL`; ordinary SQL `NOT IN` would otherwise discard the
+`NULL` rows. The scope remains a normal ActiveRecord relation, so default
+scopes, custom query scopes, `count`, `limit` and `offset` all use the same
+database predicate. Legacy stored labels that do not match the excluded
+current values are also retained by the SQL negation.
 
 #### Shallow Scopes
 

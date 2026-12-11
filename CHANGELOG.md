@@ -1,3 +1,9 @@
+## Unreleased
+
+### bug fix
+
+* ActiveRecord `without_<attribute>` and shallow `not_<value>` scopes now include `NULL` rows in negated filters. SQL's `NOT IN`/`!=` otherwise excluded unset records even when those records represented a valid business state such as "never scheduled". The generated condition is pushed to SQL and continues to compose with default scopes, custom query scopes, counting and pagination.
+
 ## 3.0.0 (August 4, 2026)
 
 ### bug fix

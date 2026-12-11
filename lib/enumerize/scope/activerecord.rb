@@ -32,7 +32,19 @@ module Enumerize
         if options[:scope] == true
           define_singleton_method "without_#{name}" do |*values|
             values = enumerized_attributes[name].find_values(*values).map(&:value)
-            where(arel_table[name].not_in(values))
+
+            # An empty result means no declared value was selected. Return the
+            # unrestricted relation instead of generating an empty IN list.
+            return all if values.empty?
+
+            # SQL's three-valued logic makes `NOT IN` exclude NULL rows. In a
+            # report, NULL means the record has never been assigned a method,
+            # so those rows must remain part of a negated filter.
+            column = arel_table[name]
+            negated_values = column.not_in(values)
+            unset_value = ::Arel::Nodes::IsNull.new(column)
+
+            where(::Arel::Nodes::Or.new(negated_values, unset_value))
           end
         end
       end
@@ -44,7 +56,11 @@ module Enumerize
           end
 
           define_singleton_method("not_#{value_obj}") do
-            where.not(attribute_name => value_obj.value)
+            column = arel_table[attribute_name]
+            negated_value = column.not_eq(value_obj.value)
+            unset_value = ::Arel::Nodes::IsNull.new(column)
+
+            where(::Arel::Nodes::Or.new(negated_value, unset_value))
           end
         end
       end
