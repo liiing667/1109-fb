@@ -175,6 +175,21 @@ model, which can be overridden with the `:name_column` option provided to `has_c
 child = Tag.find_or_create_by_path(%w[grandparent parent child])
 ```
 
+`find_by_path` returns a single node for an exact path. Legacy data can contain
+multiple branches with the same display names, and moving a node can make an
+old path appear in another branch. When an exact path matches more than one
+node, `find_by_path` raises `ClosureTree::AmbiguousPathError` instead of
+silently picking an arbitrary row:
+
+```ruby
+Tag.find_all_by_path(%w[grandparent parent child]) #=> all exact matches, primary-key order
+Tag.find_by_path(%w[grandparent parent child], {}, nil, on_ambiguity: :first)
+```
+
+Long paths are evaluated in bounded chunks of at most `max_join_tables`
+segments per SQL statement. A path that does not fit in one JOIN therefore uses
+a handful of round trips rather than one query per path segment.
+
 As of v5.0.0, `find_or_create_by_path` can also take an array of attribute hashes:
 
 ```ruby
@@ -333,6 +348,7 @@ When you include ```has_closure_tree``` in your model, you can provide a hash to
 * ```Tag.leaves``` returns all leaf nodes
 * ```Tag.hash_tree``` returns an [ordered, nested hash](#nested-hashes) that can be depth-limited.
 * ```Tag.find_by_path(path, attributes)``` returns the node whose name path is ```path```. See (#find_or_create_by_path).
+* ```Tag.find_all_by_path(path, attributes)``` returns every node whose name path is exactly ```path```, ordered by primary key. See (#find_or_create_by_path).
 * ```Tag.find_or_create_by_path(path, attributes)``` returns the node whose name path is ```path```, and will create the node if it doesn't exist already.See (#find_or_create_by_path).
 * ```Tag.find_all_by_generation(generation_level)``` returns the descendant nodes who are ```generation_level``` away from a root. ```Tag.find_all_by_generation(0)``` is equivalent to ```Tag.roots```.
 * ```Tag.with_ancestor(ancestors)``` scopes to all descendants whose ancestors(s) is/are in the given list.
@@ -368,6 +384,7 @@ When you include ```has_closure_tree``` in your model, you can provide a hash to
 * ```tag.family_of?``` returns true if current node and another one have a same root.
 * ```tag.hash_tree``` returns an [ordered, nested hash](#nested-hashes) that can be depth-limited.
 * ```tag.find_by_path(path)``` returns the node whose name path *from ```tag```* is ```path```. See (#find_or_create_by_path).
+* ```tag.find_all_by_path(path)``` returns every node whose name path *from ```tag```* is exactly ```path```. See (#find_or_create_by_path).
 * ```tag.find_or_create_by_path(path)``` returns the node whose name path *from ```tag```* is ```path```, and will create the node if it doesn't exist already.See (#find_or_create_by_path).
 * ```tag.find_all_by_generation(generation_level)``` returns the descendant nodes who are ```generation_level``` away from ```tag```.
     * ```tag.find_all_by_generation(0).to_a``` == ```[tag]```

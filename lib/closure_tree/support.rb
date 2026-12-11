@@ -203,16 +203,78 @@ module ClosureTree
       50
     end
 
-    def find_by_large_path(path, attributes = {}, parent_id = nil)
-      next_parent_id = parent_id
-      child = nil
-      path.in_groups_of(max_join_tables, false).each do |subpath|
-        child = model_class.find_by_path(subpath, attributes, next_parent_id)
-        return nil if child.nil?
+    # Walks +path+ in chunks that each fit inside the database's JOIN limit.
+    # Each chunk is anchored to the node ids found by the previous chunk, so the
+    # result only follows the exact parent chain (never a same-named branch).
+    # Returns all final records in primary-key order.
+    def find_all_by_path(path, attributes = {}, parent_id = nil)
+      return [] if path.blank?
 
-        next_parent_id = child._ct_id
+      attr_path = path.first.is_a?(Hash) ? path.dup : build_ancestry_attr_path(path, attributes)
+      return [] if attr_path.empty?
+
+      chunk_size = [max_join_tables.to_i, 1].max
+      parent_ids = parent_id.is_a?(Array) ? parent_id : [parent_id]
+      return [] if parent_ids.empty?
+
+      matches = []
+      attr_path.each_slice(chunk_size) do |subpath|
+        matches = find_path_chunk(subpath, parent_ids)
+        return [] if matches.empty?
+
+        parent_ids = matches.map(&:_ct_id).uniq
       end
-      child
+
+      matches.uniq { |match| match._ct_id }
+    end
+
+    # Resolve an exact-path match set according to the caller's ambiguity policy.
+    def resolve_path_matches(path, matches, on_ambiguity = :raise)
+      return matches if %i[all matches].include?(on_ambiguity)
+      return nil if matches.empty?
+      return matches.first if matches.size == 1
+
+      case on_ambiguity
+      when :first, nil, false
+        matches.first
+      when :last
+        matches.last
+      else
+        raise AmbiguousPathError.new(path, matches)
+      end
+    end
+
+    def find_by_large_path(path, attributes = {}, parent_id = nil)
+      attr_path = path.first.is_a?(Hash) ? path.dup : build_ancestry_attr_path(path, attributes)
+      resolve_path_matches(path, find_all_by_path(attr_path, attributes, parent_id), :raise)
+    end
+
+    private def find_path_chunk(subpath, parent_ids)
+      segment_attributes = subpath.dup
+      scope = model_class.where(segment_attributes.pop)
+      last_joined_table = table_name
+
+      segment_attributes.reverse.each_with_index do |attributes, idx|
+        next_joined_table = "p#{idx}"
+        scope = scope.joins(<<-SQL.squish)
+          INNER JOIN #{quoted_table_name} #{t_alias_keyword} #{next_joined_table}
+            ON #{next_joined_table}.#{quoted_id_column_name} =
+ #{connection.quote_table_name(last_joined_table)}.#{quoted_parent_column_name}
+        SQL
+        scope = scoped_attributes(scope, attributes, next_joined_table)
+        last_joined_table = next_joined_table
+      end
+
+      parent_condition = parent_ids == [nil] ? nil : parent_ids
+      parent_column_sql = "#{connection.quote_table_name(last_joined_table)}.#{quoted_parent_column_name}"
+      scope = if parent_condition.nil?
+                scope.where("#{parent_column_sql} IS NULL")
+              else
+                scope.where("#{parent_column_sql} IN (?)", parent_condition)
+              end
+      scope = scope.readonly(false)
+      scope = scope.order(Arel.sql("#{quoted_table_name}.#{quoted_id_column_name} ASC"))
+      scope.to_a
     end
 
     def creator_class(model_class, sti_class)

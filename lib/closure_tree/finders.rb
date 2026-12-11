@@ -5,10 +5,23 @@ module ClosureTree
     extend ActiveSupport::Concern
 
     # Find a descendant node whose +ancestry_path+ will be ```self.ancestry_path + path```
-    def find_by_path(path, attributes = {})
+    #
+    # If more than one descendant has exactly that path, +on_ambiguity+ decides
+    # what happens. The default is to raise ClosureTree::AmbiguousPathError so
+    # callers never silently receive an arbitrary branch. Pass
+    # <tt>on_ambiguity: :first</tt>, <tt>:last</tt>, or <tt>:all</tt> to opt into
+    # the old "first row" behavior or to receive every match.
+    def find_by_path(path, attributes = {}, on_ambiguity: :raise)
       return self if path.empty?
 
-      self.class.find_by_path(path, attributes, id)
+      self.class.find_by_path(path, attributes, id, on_ambiguity: on_ambiguity)
+    end
+
+    # Returns every descendant whose path from this node is exactly +path+.
+    def find_all_by_path(path, attributes = {})
+      return [] if path.blank?
+
+      self.class.find_all_by_path(path, attributes, id)
     end
 
     # Find or create a descendant node whose +ancestry_path+ will be ```self.ancestry_path + path```
@@ -16,7 +29,10 @@ module ClosureTree
       subpath = _ct.build_ancestry_attr_path(path, attributes)
       return self if subpath.empty?
 
-      found = find_by_path(subpath, attributes)
+      # find_or_create must stay idempotent when legacy data already contains
+      # several equal paths: reuse the deterministic first match instead of
+      # creating another duplicate. Ambiguity reporting belongs to find_by_path.
+      found = find_by_path(subpath, attributes, on_ambiguity: :first)
       return found if found
 
       attrs = subpath.shift
@@ -179,34 +195,42 @@ module ClosureTree
         _ct.scope_with_order(s)
       end
 
-      # Find the node whose +ancestry_path+ is +path+
-      def find_by_path(path, attributes = {}, parent_id = nil)
+      # Find the node whose +ancestry_path+ is +path+.
+      #
+      # Short paths use one bounded JOIN query. Long paths are evaluated in
+      # chunks of at most +max_join_tables+ path segments, so a single SQL
+      # statement never joins more tables than the database safely supports and
+      # the number of round trips stays proportional to the path length divided
+      # by that limit (not to every path segment).
+      #
+      # An exact path may match more than one node when the data contains
+      # duplicate display names in different branches. By default this method
+      # raises ClosureTree::AmbiguousPathError instead of returning an arbitrary
+      # row. Use <tt>on_ambiguity: :first</tt>, <tt>:last</tt>, or <tt>:all</tt>
+      # to choose a different result.
+      def find_by_path(path, attributes = {}, parent_id = nil, on_ambiguity: :raise)
         return nil if path.blank?
 
-        path = _ct.build_ancestry_attr_path(path, attributes)
-        return _ct.find_by_large_path(path, attributes, parent_id) if path.size > _ct.max_join_tables
+        attr_path = _ct.build_ancestry_attr_path(path, attributes)
+        matches = _ct.find_all_by_path(attr_path, attributes, parent_id)
+        _ct.resolve_path_matches(path, matches, on_ambiguity)
+      end
 
-        scope = where(path.pop)
-        last_joined_table = _ct.table_name
+      # Returns every node whose +ancestry_path+ is exactly +path+, ordered by
+      # primary key so callers can compare the matching branches deterministically.
+      # Returns an empty array when the path is blank or any segment in the
+      # parent chain is missing.
+      def find_all_by_path(path, attributes = {}, parent_id = nil)
+        return [] if path.blank?
 
-        path.reverse.each_with_index do |ea, idx|
-          next_joined_table = "p#{idx}"
-          scope = scope.joins(<<-SQL.squish)
-            INNER JOIN #{_ct.quoted_table_name} #{_ct.t_alias_keyword} #{next_joined_table}
-              ON #{next_joined_table}.#{_ct.quoted_id_column_name} =
- #{connection.quote_table_name(last_joined_table)}.#{_ct.quoted_parent_column_name}
-          SQL
-          scope = _ct.scoped_attributes(scope, ea, next_joined_table)
-          last_joined_table = next_joined_table
-        end
-
-        scope.where("#{last_joined_table}.#{_ct.parent_column_name}" => parent_id).readonly(false).first
+        attr_path = _ct.build_ancestry_attr_path(path, attributes)
+        _ct.find_all_by_path(attr_path, attributes, parent_id)
       end
 
       # Find or create nodes such that the +ancestry_path+ is +path+
       def find_or_create_by_path(path, attributes = {})
         attr_path = _ct.build_ancestry_attr_path(path, attributes)
-        find_by_path(attr_path) || begin
+        find_by_path(attr_path, {}, nil, on_ambiguity: :first) || begin
           root_attrs = attr_path.shift
           _ct.with_advisory_lock do
             # shenanigans because find_or_create can't infer that we want the same class as this:
