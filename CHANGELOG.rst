@@ -1,6 +1,17 @@
 Changelog
 =========
 
+Unreleased
+----------
+
+Features:
+
+- Add a ``loader`` argument to `Nested <marshmallow.fields.Nested>` (also
+  available as `Relationship <marshmallow.fields.Relationship>`) to accept
+  either complete nested objects or simplified references. References are
+  resolved once per batch, duplicate objects are fetched and validated once,
+  and errors keep their nested indexes.
+
 4.4.0 (2026-11-03)
 ------------------
 

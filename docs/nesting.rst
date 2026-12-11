@@ -132,6 +132,77 @@ You can replace nested data with a single value (or flat list of values if ``man
     # }
 
 
+.. _batch-references:
+
+Resolving references in batches
+-------------------------------
+
+Some clients send either a complete nested object or a simplified reference,
+such as a primary key. Passing a scalar to a normal :class:`Nested
+<marshmallow.fields.Nested>` field would either fail or, with
+:class:`Pluck <marshmallow.fields.Pluck>`, validate only the plucked field and
+skip the rest of the nested schema. Give ``Nested`` a ``loader`` to accept both
+forms while still applying the complete nested schema:
+
+.. code-block:: python
+
+    class DepartmentSchema(Schema):
+        id = fields.Int(required=True)
+        name = fields.Str(required=True)
+        active = fields.Bool(required=True)
+
+
+    def load_departments(identifiers):
+        # Called once per batch with the distinct identifiers that need lookup.
+        return {
+            identifier: database.get_department(identifier)
+            for identifier in identifiers
+        }
+
+
+    class ApplicationSchema(Schema):
+        applicant = fields.Str(required=True)
+        department = fields.Nested(
+            DepartmentSchema,
+            loader=load_departments,
+            id_field="id",
+        )
+
+
+    schema = ApplicationSchema(many=True)
+    applications = schema.load(
+        [
+            {"applicant": "Ada", "department": 1},
+            {"applicant": "Grace", "department": {"id": 1, "name": "R&D", "active": True}},
+            {"applicant": "Linus", "department": 1},
+        ]
+    )
+
+The loader receives ``[1]`` once for the whole batch. Duplicate references are
+returned at every position, but the object is fetched and nested-validated only
+once. Complete objects do not require a lookup. If the loader returns more than
+one object for an identifier, or if the same identifier is paired with
+different complete objects in one batch, the affected positions receive an
+indexed validation error instead of silently choosing one.
+
+Errors use the same indexed structure as other collection and nested fields:
+
+.. code-block:: python
+
+    # ValidationError.messages
+    {
+        1: {"department": ["No matching object found for reference 999."]},
+        3: {"department": {"name": ["Missing data for required field."]}},
+    }
+
+:attr:`ValidationError.valid_data <marshmallow.exceptions.ValidationError>`
+still contains the rows that passed. Rows that already failed another field are
+not loaded, and row-level ``post_load`` hooks run only for rows without errors.
+Use ``batch=False`` to resolve each reference separately, or
+``fields.Relationship`` as a relationship-oriented alias for
+``Nested(..., loader=...)``.
+
+
 .. _partial-loading:
 
 Partial loading

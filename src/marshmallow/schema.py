@@ -18,7 +18,7 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from itertools import zip_longest
 
-from marshmallow import class_registry, types
+from marshmallow import class_registry, references, types
 from marshmallow import fields as ma_fields
 from marshmallow.constants import EXCLUDE, INCLUDE, RAISE, missing
 from marshmallow.decorators import (
@@ -670,12 +670,16 @@ class Schema(metaclass=SchemaMeta):
                 def getter(
                     val, field_obj=field_obj, field_name=field_name, d_kwargs=d_kwargs
                 ):
-                    return field_obj.deserialize(
-                        val,
-                        field_name,
-                        data,
-                        **d_kwargs,
-                    )
+                    token = references.push_row_index(index)
+                    try:
+                        return field_obj.deserialize(
+                            val,
+                            field_name,
+                            data,
+                            **d_kwargs,
+                        )
+                    finally:
+                        references.pop_row_index(token)
 
                 value = self._call_and_store(
                     getter_func=getter,
@@ -848,6 +852,29 @@ class Schema(metaclass=SchemaMeta):
         unknown: types.UnknownOption | None = None,
         postprocess: bool = True,
     ):
+        context = references.begin_load(postprocess=postprocess)
+        try:
+            return self._do_load_with_context(
+                context,
+                data,
+                many=many,
+                partial=partial,
+                unknown=unknown,
+                postprocess=postprocess,
+            )
+        finally:
+            references.end_load(context)
+
+    def _do_load_with_context(
+        self,
+        reference_context: references._LoadContext,  # noqa: SLF001
+        data: (Mapping[str, typing.Any] | Sequence[Mapping[str, typing.Any]]),
+        *,
+        many: bool | None = None,
+        partial: bool | types.StrSequenceOrSet | None = None,
+        unknown: types.UnknownOption | None = None,
+        postprocess: bool = True,
+    ):
         """Deserialize `data`, returning the deserialized result.
         This method is private API.
 
@@ -895,6 +922,9 @@ class Schema(metaclass=SchemaMeta):
                 partial=partial,
                 unknown=unknown,
             )
+            # Resolve simplified references in one batch per loader now that
+            # all fields (and all rows, when ``many=True``) have been read.
+            references.resolve(reference_context, result, error_store)
             # Run field-level validation
             self._invoke_field_validators(
                 error_store=error_store, data=result, many=many
@@ -924,24 +954,70 @@ class Schema(metaclass=SchemaMeta):
                 )
             errors = error_store.errors
             # Run post processors
-            if not errors and postprocess and self._hooks[POST_LOAD]:
-                try:
-                    result = self._invoke_load_processors(
-                        POST_LOAD,
+            if postprocess and self._hooks[POST_LOAD]:
+                if not errors:
+                    try:
+                        result = self._invoke_load_processors(
+                            POST_LOAD,
+                            result,
+                            many=many,
+                            original_data=data,
+                            partial=partial,
+                            unknown=unknown,
+                        )
+                    except ValidationError as err:
+                        errors = err.normalized_messages()
+                elif (
+                    many
+                    and reference_context.requests
+                    and isinstance(result, list)
+                ):
+                    # A partially valid batch still runs row-level business
+                    # hooks for the rows that passed. Invalid rows are left
+                    # untouched so they cannot register side effects.
+                    self._invoke_valid_row_load_processors(
                         result,
-                        many=many,
                         original_data=data,
+                        error_store=error_store,
                         partial=partial,
                         unknown=unknown,
                     )
-                except ValidationError as err:
-                    errors = err.normalized_messages()
+                    errors = error_store.errors
         if errors:
             exc = ValidationError(errors, data=data, valid_data=result)
             self.handle_error(exc, data, many=many, partial=partial)
             raise exc
 
         return result
+
+    def _invoke_valid_row_load_processors(
+        self,
+        result: list,
+        *,
+        original_data,
+        error_store: ErrorStore,
+        partial: bool | types.StrSequenceOrSet | None,
+        unknown: types.UnknownOption | None,
+    ) -> None:
+        """Run row-level post-load hooks only for rows without errors."""
+        for index, row in enumerate(result):
+            if index in error_store.errors:
+                continue
+            original = original_data[index]
+            try:
+                processed = self._invoke_processors(
+                    POST_LOAD,
+                    pass_collection=False,
+                    data=[row],
+                    many=True,
+                    original_data=[original],
+                    partial=partial,
+                    unknown=unknown,
+                )
+            except ValidationError as err:
+                error_store.store_error(err.normalized_messages(), index=index)
+            else:
+                result[index] = processed[0]
 
     def _normalize_nested_options(self) -> None:
         """Apply then flatten nested schema options.

@@ -16,7 +16,7 @@ from collections.abc import Mapping as _Mapping
 from enum import Enum as EnumType
 from typing import Unpack
 
-from marshmallow import class_registry, types, utils, validate
+from marshmallow import class_registry, references, types, utils, validate
 from marshmallow.constants import missing as missing_
 from marshmallow.exceptions import (
     StringNotCollectionError,
@@ -61,6 +61,10 @@ __all__ = [
     "Number",
     "Pluck",
     "Raw",
+    "Reference",
+    "Related",
+    "Relation",
+    "Relationship",
     "Str",
     "String",
     "Time",
@@ -514,11 +518,38 @@ class Nested(Field):
         If `True | False`, nested `[nested_field].schema.many` is overridden.
     :param unknown: Whether to exclude, include, or raise an error for unknown
         fields in the data. Use `EXCLUDE`, `INCLUDE` or `RAISE`.
+    :param loader: Optional callable or object used to resolve simplified
+        references to complete nested objects. A callable receives one iterable
+        of identifiers and returns either a mapping of identifiers to objects
+        or an iterable of objects. Objects may also provide a ``load_many``,
+        ``batch_load``, or ``load`` method. When a loader is provided, this
+        field accepts either a complete object (a mapping) or a simplified
+        reference (any other scalar value such as an integer or string).
+        References are collected for the whole schema load and resolved in one
+        batch per loader. Duplicate references are fetched and nested-validated
+        once while remaining present (and independently indexed) in the result.
+        Loaders are not called for complete objects, and rows that already
+        failed another field are not resolved.
+    :param id_field: Name of the nested field holding the identifier used to
+        resolve references and to detect conflicting objects in one batch.
+        Defaults to ``"id"``.
+    :param allow_reference: Whether non-mapping values are accepted as
+        simplified references. Only meaningful together with ``loader``.
+    :param batch: Whether references for this field may be resolved in one
+        loader call. Set to ``False`` to resolve each reference separately.
+    :param strict: Whether conflicting complete objects for the same identifier
+        in one batch are reported as errors. Defaults to ``True``.
     :param kwargs: The same keyword arguments that :class:`Field` receives.
     """
 
     #: Default error messages.
-    default_error_messages = {"type": "Invalid type."}
+    default_error_messages = {
+        "type": "Invalid type.",
+        "not_found": "No matching object found for reference {reference!r}.",
+        "ambiguous": "Multiple objects match reference {reference!r}.",
+        "conflict": "Conflicting objects were supplied for identifier {reference!r}.",
+        "loader_error": "Unable to load references: {error}",
+    }
 
     def __init__(
         self,
@@ -534,6 +565,11 @@ class Nested(Field):
         exclude: types.StrSequenceOrSet = (),
         many: bool | None = None,
         unknown: types.UnknownOption | None = None,
+        loader: typing.Any = None,
+        id_field: str = "id",
+        allow_reference: bool = True,
+        batch: bool = True,
+        strict: bool = True,
         **kwargs: Unpack[_BaseFieldKwargs],
     ):
         # Raise error if only or exclude is passed as string, not list of strings
@@ -548,6 +584,13 @@ class Nested(Field):
         self.exclude = exclude
         self.many = many
         self.unknown = unknown
+        # An optional batch resolver turns this field into a relationship that
+        # accepts either a complete object or a simplified reference.
+        self.loader = loader
+        self.id_field = id_field
+        self.allow_reference = allow_reference
+        self.batch = batch
+        self.strict = strict
         self._schema: Schema | None = None  # Cached Schema instance
         super().__init__(**kwargs)
 
@@ -635,6 +678,34 @@ class Nested(Field):
             ) from error
         return valid_data
 
+    def deserialize(
+        self,
+        value: typing.Any,
+        attr: str | None = None,
+        data: typing.Mapping[str, typing.Any] | None = None,
+        **kwargs,
+    ) -> typing.Any:
+        """Deserialize a complete object or a simplified reference.
+
+        When a loader is configured, resolution is deferred so all references
+        in a schema load can be fetched together. Field-level validators and
+        post-load hooks then run after the reference is resolved.
+        """
+        if self.loader is None:
+            return super().deserialize(value, attr, data, **kwargs)
+
+        # Mirrors Field.deserialize up to (but not including) validation. The
+        # resolved value is validated once by the batch context.
+        self._validate_missing(value)
+        if value is missing_:
+            _miss = self.load_default
+            return _miss() if callable(_miss) else _miss
+        for func in self.pre_load:
+            value = func(value)
+        if self.allow_none and value is None:
+            return None
+        return self._deserialize(value, attr, data, **kwargs)
+
     def _deserialize(
         self,
         value: typing.Any,
@@ -651,8 +722,80 @@ class Nested(Field):
         .. versionchanged:: 3.0.0
             Add ``partial`` parameter.
         """
+        if self.loader is not None:
+            return self._deserialize_with_loader(value, partial=partial)
         self._test_collection(value)
         return self._load(value, partial=partial)
+
+    def _deserialize_with_loader(
+        self,
+        value: typing.Any,
+        *,
+        partial: bool | types.StrSequenceOrSet | None = None,
+    ) -> typing.Any:
+        data_key = self.data_key if self.data_key is not None else self.name
+        data_key = data_key or ""
+        if self.schema.many or self.many:
+            if not utils.is_collection(value):
+                raise self.make_error(
+                    "type", input=value, type=value.__class__.__name__
+                )
+            result = []
+            for index, item in enumerate(value):
+                token = references.push_container_index(index)
+                try:
+                    result.append(self._reference_or_pending(item, data_key, partial))
+                finally:
+                    references.pop_container_index(token)
+            return result
+        if utils.is_collection(value):
+            raise self.make_error("type", input=value, type=value.__class__.__name__)
+        return self._reference_or_pending(value, data_key, partial)
+
+    def _reference_or_pending(
+        self,
+        value: typing.Any,
+        data_key: str,
+        partial: bool | types.StrSequenceOrSet | None,
+    ) -> typing.Any:
+        if isinstance(value, _Mapping):
+            return references.queue(
+                self,
+                value,
+                is_reference=False,
+                data_key=data_key,
+                partial=partial,
+            )
+        if not self.allow_reference:
+            raise self.make_error("type", input=value, type=value.__class__.__name__)
+        if not references._is_reference_value(value):  # noqa: SLF001
+            raise self.make_error("type", input=value, type=value.__class__.__name__)
+        return references.queue(
+            self,
+            value,
+            is_reference=True,
+            data_key=data_key,
+            partial=partial,
+        )
+
+    def _reference_identifier(
+        self, mapping: typing.Mapping[str, typing.Any]
+    ) -> typing.Any:
+        """Return the identifier of a complete nested object, if present."""
+        if self.id_field is None:
+            return references._MISSING  # noqa: SLF001
+        names: list[str] = [self.id_field]
+        field_obj = self.schema.fields.get(self.id_field)
+        if field_obj is not None:
+            names = [
+                field_obj.attribute or self.id_field,
+                field_obj.data_key or self.id_field,
+                self.id_field,
+            ]
+        for name in dict.fromkeys(names):
+            if name in mapping:
+                return mapping[name]
+        return references._MISSING  # noqa: SLF001
 
 
 class Pluck(Nested):
@@ -719,6 +862,22 @@ class Pluck(Nested):
         return self._load(value, partial=partial)
 
 
+class Relationship(Nested):
+    """A :class:`Nested` field that also accepts simplified references.
+
+    This is the relationship-oriented spelling of ``Nested(..., loader=...)``.
+    See :class:`Nested` for the ``loader``, ``id_field``, ``allow_reference``,
+    ``batch``, and ``strict`` parameters.
+    """
+
+
+# Common spellings for the same field. They are aliases so existing code can
+# use whichever name reads best without changing behavior.
+Related = Relationship
+Reference = Relationship
+Relation = Relationship
+
+
 class List(Field[list[_InternalT | None]]):
     """A list field, composed with another `Field` class or
     instance.
@@ -774,12 +933,15 @@ class List(Field[list[_InternalT | None]]):
         result = []
         errors = {}
         for idx, each in enumerate(value):
+            token = references.push_container_index(idx)
             try:
                 result.append(self.inner.deserialize(each, **kwargs))
             except ValidationError as error:
                 if error.valid_data is not None:
                     result.append(typing.cast("_InternalT", error.valid_data))
                 errors.update({idx: error.messages})
+            finally:
+                references.pop_container_index(token)
         if errors:
             raise ValidationError(errors, valid_data=result)
         return result
@@ -869,12 +1031,15 @@ class Tuple(Field[tuple]):
         errors = {}
 
         for idx, (field, each) in enumerate(zip(self.tuple_fields, value, strict=True)):
+            token = references.push_container_index(idx)
             try:
                 result.append(field.deserialize(each, **kwargs))
             except ValidationError as error:
                 if error.valid_data is not None:
                     result.append(error.valid_data)
                 errors.update({idx: error.messages})
+            finally:
+                references.pop_container_index(token)
         if errors:
             raise ValidationError(errors, valid_data=result)
 
@@ -1695,10 +1860,15 @@ class Mapping(Field[_MappingT], metaclass=abc.ABCMeta):
         else:
             keys = {}
             for key in value:
+                key_token = references.push_container_index(key)
+                value_token = references.push_container_index("key")
                 try:
                     keys[key] = self.key_field.deserialize(key, **kwargs)
                 except ValidationError as error:
                     errors[key]["key"] = error.messages
+                finally:
+                    references.pop_container_index(value_token)
+                    references.pop_container_index(key_token)
 
         # Deserialize values
         result = self.mapping_type()
@@ -1708,6 +1878,8 @@ class Mapping(Field[_MappingT], metaclass=abc.ABCMeta):
                     result[keys[k]] = v
         else:
             for key, val in value.items():
+                token = references.push_container_index(key)
+                value_token = references.push_container_index("value")
                 try:
                     deser_val = self.value_field.deserialize(val, **kwargs)
                 except ValidationError as error:
@@ -1717,6 +1889,9 @@ class Mapping(Field[_MappingT], metaclass=abc.ABCMeta):
                 else:
                     if key in keys:
                         result[keys[key]] = deser_val
+                finally:
+                    references.pop_container_index(value_token)
+                    references.pop_container_index(token)
 
         if errors:
             raise ValidationError(errors, valid_data=result)
