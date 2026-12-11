@@ -15,6 +15,12 @@ RSpec.describe Flipper::FeatureCheckContext do
     expect(instance.feature_name).to eq(feature_name)
     expect(instance.values).to eq(values)
     expect(instance.actors).to eq([actor])
+    expect(instance.all_actors).to be(false)
+  end
+
+  it 'accepts all_actors for a joint check' do
+    instance = described_class.new(**options.merge(all_actors: true))
+    expect(instance.all_actors).to be(true)
   end
 
   it 'requires feature_name' do

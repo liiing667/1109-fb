@@ -25,9 +25,18 @@ module Flipper
       def open?(context)
         return false unless context.actors?
 
-        context.values.groups.any? do |name|
-          context.actors.any? do |actor|
-            context.group_resolver.group(name).match?(actor, context)
+        if context.all_actors
+          # Every participant must currently match at least one enabled group.
+          context.actors.all? do |actor|
+            context.values.groups.any? do |name|
+              context.group_resolver.group(name).match?(actor, context)
+            end
+          end
+        else
+          context.values.groups.any? do |name|
+            context.actors.any? do |actor|
+              context.group_resolver.group(name).match?(actor, context)
+            end
           end
         end
       end

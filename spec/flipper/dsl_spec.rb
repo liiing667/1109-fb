@@ -5,6 +5,25 @@ RSpec.describe Flipper::DSL do
 
   let(:adapter) { Flipper::Adapters::Memory.new }
 
+  describe '#enabled?' do
+    it 'passes all_actors through to the feature check' do
+      actors = [Flipper::Actor.new('User;1'), Flipper::Actor.new('User;2')]
+      subject.enable_actor :joint_tour, actors.first
+
+      expect(subject.enabled?(:joint_tour, *actors, all_actors: true)).to be(false)
+
+      subject.enable_actor :joint_tour, actors.last
+      expect(subject.enabled?(:joint_tour, *actors, all_actors: true)).to be(true)
+    end
+
+    it 'defaults to the historical any-actor behavior' do
+      actors = [Flipper::Actor.new('User;1'), Flipper::Actor.new('User;2')]
+      subject.enable_actor :joint_tour, actors.first
+
+      expect(subject.enabled?(:joint_tour, *actors)).to be(true)
+    end
+  end
+
   describe '#initialize' do
     context 'when using default memoize strategy' do
       it 'wraps the given adapter with Flipper::Adapters::Memoizable' do

@@ -34,6 +34,30 @@ RSpec.describe Flipper::Gates::Expression do
   end
 
   describe '#open?' do
+    context 'with all_actors (joint/AND check)' do
+      def joint_context(expression, actors)
+        Flipper::FeatureCheckContext.new(
+          feature_name: feature_name,
+          values: Flipper::GateValues.new(expression: expression),
+          actors: actors,
+          all_actors: true
+        )
+      end
+
+      def type_actor(id, properties = {})
+        Flipper::Types::Actor.new(Flipper::Actor.new(id, properties))
+      end
+
+      it 'is open only when the expression holds for every actor' do
+        expression = Flipper.property(:plan).eq("pro")
+        pros = [type_actor(1, plan: "pro"), type_actor(2, plan: "pro")]
+        mixed = [type_actor(1, plan: "pro"), type_actor(3, plan: "free")]
+
+        expect(subject.open?(joint_context(expression.value, pros))).to be(true)
+        expect(subject.open?(joint_context(expression.value, mixed))).to be(false)
+      end
+    end
+
     context 'for expression that evaluates to true' do
       it 'returns true' do
         expression = Flipper.boolean(true).eq(true)

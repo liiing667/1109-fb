@@ -30,6 +30,37 @@ RSpec.describe Flipper::Gates::PercentageOfActors do
       end
     end
 
+    context 'with all_actors (joint/AND check)' do
+      def joint_context(percentage, actors)
+        Flipper::FeatureCheckContext.new(
+          feature_name: feature_name,
+          values: Flipper::GateValues.new(percentage_of_actors: percentage),
+          actors: actors,
+          all_actors: true
+        )
+      end
+
+      def type_actor(id)
+        Flipper::Types::Actor.new(Flipper::Actor.new(id))
+      end
+
+      it 'is open only when every participant lands in the rollout' do
+        actors = [type_actor('User;1'), type_actor('User;2')]
+        in_rollout = actors.map do |actor|
+          Zlib.crc32("#{feature_name}#{actor.value}") % 100_000 < 50 * 1_000
+        end
+
+        expect(subject.open?(joint_context(50, actors))).to be(in_rollout.all?)
+      end
+
+      it 'buckets each participant independently like the single-actor path' do
+        actor = type_actor('User;7')
+        single = subject.open?(context(25, feature_name, actor))
+        joint = subject.open?(joint_context(25, [actor]))
+        expect(joint).to eq(single)
+      end
+    end
+
     context 'bucketing stability' do
       # These pin the exact id format fed to the crc so refactors (like the
       # single-actor fast path) cannot silently re-bucket actors on upgrade.

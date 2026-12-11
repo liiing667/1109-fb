@@ -83,6 +83,68 @@ RSpec.describe Flipper::Feature do
       end
     end
 
+    context "for a joint check (all_actors: true)" do
+      let(:actors) {
+        [
+          Flipper::Actor.new("User;1"),
+          Flipper::Actor.new("User;2"),
+        ]
+      }
+
+      it 'returns true only when every actor is enabled on the actors gate' do
+        subject.enable_actor actors.first
+        expect(subject.enabled?(*actors, all_actors: true)).to be(false)
+
+        subject.enable_actor actors.last
+        expect(subject.enabled?(*actors, all_actors: true)).to be(true)
+      end
+
+      it 'returns false when the enabled actor is from another shift' do
+        subject.enable_actor Flipper::Actor.new("User;9")
+        expect(subject.enabled?(*actors, all_actors: true)).to be(false)
+      end
+
+      it 'still returns true for a fully enabled feature regardless of actors' do
+        subject.enable
+        expect(subject.enabled?(*actors, all_actors: true)).to be(true)
+      end
+
+      it 'evaluates an expression against every actor' do
+        subject.enable Flipper.property(:plan).eq("pro")
+
+        pro_a = Flipper::Actor.new("User;1", plan: "pro")
+        pro_b = Flipper::Actor.new("User;2", plan: "pro")
+        free = Flipper::Actor.new("User;3", plan: "free")
+
+        expect(subject.enabled?(pro_a, pro_b, all_actors: true)).to be(true)
+        expect(subject.enabled?(pro_a, free, all_actors: true)).to be(false)
+      end
+
+      it 'reads the adapter once no matter how many participants are passed' do
+        feature = described_class.new(
+          :search,
+          Flipper::Adapters::OperationLogger.new(Flipper::Adapters::Memory.new)
+        )
+        feature.enable_actor actors.first
+        feature.adapter.reset
+
+        feature.enabled?(*actors, all_actors: true)
+        expect(feature.adapter.count(:get)).to be(1)
+      end
+
+      it 'leaves the default single-actor read cost unchanged' do
+        feature = described_class.new(
+          :search,
+          Flipper::Adapters::OperationLogger.new(Flipper::Adapters::Memory.new)
+        )
+        feature.enable_actor actors.first
+        feature.adapter.reset
+
+        feature.enabled?(actors.first)
+        expect(feature.adapter.count(:get)).to be(1)
+      end
+    end
+
     context "for an object that implements .nil? == true" do
       let(:actor) { Flipper::Actor.new("User;1") }
 

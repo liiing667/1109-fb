@@ -57,10 +57,12 @@ module Flipper
     #
     # name - The String or Symbol name of the feature.
     # args - The args passed through to the enabled check.
+    # all_actors - keyword flag passed through to Feature#enabled?; when true
+    #              every supplied actor must qualify (joint/AND check).
     #
     # Returns true if feature is enabled, false if not.
-    def enabled?(name, *args)
-      feature(name).enabled?(*args)
+    def enabled?(name, *args, all_actors: false)
+      feature(name).enabled?(*args, all_actors: all_actors)
     end
 
     # Public: Enable a feature.

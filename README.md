@@ -90,6 +90,26 @@ Flipper.enable_group :search, :admin
 Flipper.enable_percentage_of_actors :search, 2
 ```
 
+### Joint checks (every actor must qualify)
+
+Passing several actors to `enabled?` keeps its historical "any actor" behavior.
+When a combination of actors must *all* currently qualify — for example a
+confirmed duty combination running a shared tour — pass `all_actors: true`:
+
+```ruby
+guide_a = User.new(1)
+guide_b = User.new(2)
+
+# Default: enabled when either participant qualifies.
+Flipper.enabled? :joint_tour, guide_a, guide_b
+
+# Joint check: enabled only when every participant currently qualifies.
+Flipper.enabled? :joint_tour, guide_a, guide_b, all_actors: true
+```
+
+The joint check reads the feature's gate values once and evaluates them against
+every participant, so the common single-actor path keeps its original cost.
+
 Read more about [getting started with Flipper](https://flippercloud.io/docs?utm_source=oss&utm_medium=readme&utm_campaign=getting_started) and [enabling features](https://flippercloud.io/docs/features?utm_source=oss&utm_medium=readme&utm_campaign=enabling_features).
 
 ## Named Instances

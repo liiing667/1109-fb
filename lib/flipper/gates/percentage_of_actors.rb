@@ -37,6 +37,15 @@ module Flipper
         return true if percentage >= 100
 
         actors = context.actors
+        if context.all_actors
+          # Each participant is bucketed independently, exactly like the
+          # single-actor path, and the gate is open only when every
+          # participant lands in the rollout.
+          return actors.all? do |actor|
+            bucket(context.feature_name, actor.value) < percentage * SCALING_FACTOR
+          end
+        end
+
         id = if actors.size == 1
           "#{context.feature_name}#{actors.first.value}"
         else
@@ -50,6 +59,15 @@ module Flipper
         # silently flip who is enabled. Stable, deterministic bucketing
         # matters far more here than perfect uniformity. Do not change.
         Zlib.crc32(id) % (100 * SCALING_FACTOR) < percentage * SCALING_FACTOR
+      end
+
+      private
+
+      # Internal: The stable rollout bucket (0..99_999) for one actor value.
+      # Kept identical to the historical single-actor id construction so a solo
+      # participant keeps the exact same bucket it always had.
+      def bucket(feature_name, actor_value)
+        Zlib.crc32("#{feature_name}#{actor_value}") % (100 * SCALING_FACTOR)
       end
 
       def protects?(thing)

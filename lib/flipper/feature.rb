@@ -124,8 +124,16 @@ module Flipper
 
     # Public: Check if a feature is enabled for zero or more actors.
     #
+    # actors - zero or more actors (or an Array of them) to check. By default
+    #          the feature is enabled when it matches *any* of the actors,
+    #          which keeps the historical single-actor path unchanged.
+    # all_actors - when true, require the feature to be enabled for *every*
+    #          actor. Used for joint checks (e.g. a confirmed duty combination
+    #          running a shared tour) where the whole combination must
+    #          currently qualify, not just one participant.
+    #
     # Returns true if enabled, false if not.
-    def enabled?(*actors)
+    def enabled?(*actors, all_actors: false)
       actors = wrap_actors(actors)
 
       # thing is left for backwards compatibility
@@ -134,7 +142,8 @@ module Flipper
           feature_name: @name,
           values: gate_values,
           actors: actors,
-          feature: self
+          feature: self,
+          all_actors: all_actors
         )
 
         if open_gate = gates.detect { |gate| gate.open?(context) }

@@ -31,6 +31,11 @@ module Flipper
 
         if context.actors.nil? || context.actors.empty?
           evaluate(expression, context, DEFAULT_PROPERTIES, nil)
+        elsif context.all_actors
+          # The expression must hold for every participant of the joint check.
+          context.actors.all? do |actor|
+            evaluate(expression, context, properties(actor), actor)
+          end
         else
           context.actors.any? do |actor|
             evaluate(expression, context, properties(actor), actor)
