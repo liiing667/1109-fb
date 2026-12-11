@@ -4,6 +4,8 @@ when the request has ?_stream=1. The default CSV and TSV renderers in
 datasette/csv_renderer.py are built on this.
 """
 
+import csv
+import io
 import json
 import re
 
@@ -14,6 +16,8 @@ from datasette import hookimpl
 from datasette.app import Datasette
 from datasette.database import Database, QueryInterrupted
 from datasette.plugins import pm
+from datasette.report_stream import ReportPage, ReportStream
+from datasette.renderer import RowStream
 from datasette.utils.asgi import Response
 from datasette.views.base import StreamSizeExceeded
 
@@ -113,6 +117,83 @@ async def test_row_stream_is_the_current_page_by_default(ds):
     assert _ids(response) == list(range(1, 11))
     # There is a next page
     assert "_next=10" in response.headers["link"]
+
+
+async def test_row_stream_preview_is_a_non_consuming_first_page_peek():
+    closed = []
+
+    async def fetch_next_page():
+        return None
+
+    stream = RowStream(
+        [1, 2, 3], fetch_next_page, on_close=lambda: closed.append(True)
+    )
+
+    preview = await stream.preview(2)
+    assert preview.rows == [1, 2]
+    assert preview.pages_read == 1
+    assert preview.rows_read == 2
+    # The peek did not consume the first page or advance pagination.
+    assert [row async for row in stream] == [1, 2, 3]
+    assert closed == [True]
+
+
+async def test_row_stream_preview_defaults_to_the_whole_first_page():
+    stream = RowStream([{"id": 1}, {"id": 2}])
+    preview = await stream.preview()
+    assert preview.rows == [{"id": 1}, {"id": 2}]
+    assert preview.pages_read == 1
+
+
+async def test_csv_short_previews_are_independent_and_full_stream_is_ordered(ds):
+    async def csv_ids(path):
+        response = await ds.client.get(path)
+        assert response.status_code == 200
+        rows = list(csv.DictReader(io.StringIO(response.text)))
+        return [int(row["id"]) for row in rows], response
+
+    first_preview, first_response = await csv_ids("/data/numbers.csv")
+    second_preview, second_response = await csv_ids("/data/numbers.csv")
+
+    assert first_preview == second_preview == list(range(1, 11))
+    assert "_next=10" in first_response.headers["link"]
+    assert "_next=10" in second_response.headers["link"]
+
+    full_ids, full_response = await csv_ids("/data/numbers.csv?_stream=1")
+    assert full_ids == list(range(1, 36))
+    assert len(full_ids) == len(set(full_ids))
+    assert "link" not in full_response.headers
+
+
+async def test_report_stream_is_released_when_an_asgi_client_disconnects():
+    closed = []
+
+    async def load_page(cursor, limit):
+        return ReportPage([1, 2, 3], None)
+
+    stream = ReportStream(
+        load_page, page_size=3, on_close=lambda: closed.append(True)
+    )
+
+    async def body():
+        try:
+            async for row in stream:
+                yield f"{row}\n"
+        finally:
+            await stream.aclose()
+
+    sent = []
+
+    async def send(event):
+        if event.get("body") == b"1\n":
+            raise OSError("client disconnected")
+        sent.append(event)
+
+    with pytest.raises(OSError, match="client disconnected"):
+        await Response.stream(body()).asgi_send(send)
+
+    assert closed == [True]
+    assert [event.get("body") for event in sent if event.get("body")] == []
 
 
 @pytest.mark.parametrize("table", ("numbers", "numbers_view"))

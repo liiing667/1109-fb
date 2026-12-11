@@ -1,8 +1,10 @@
+import inspect
 import json
 from collections.abc import Mapping
 from typing import Any
 
 from datasette.rows import Row
+from datasette.report_stream import ReportPreview
 from datasette.utils import (
     CustomJSONEncoder,
     error_body,
@@ -27,22 +29,51 @@ class RowStream:
     ``async for rows in row_stream.pages()`` for a list of rows at a time.
     """
 
-    def __init__(self, rows, fetch_next_page=None):
+    def __init__(self, rows, fetch_next_page=None, *, on_close=None):
         self._rows = rows
         self._fetch_next_page = fetch_next_page
+        self._on_close = on_close
+        self._closed = False
 
     async def pages(self):
-        yield self._rows
-        while self._fetch_next_page is not None:
-            rows = await self._fetch_next_page()
-            if rows is None:
-                break
-            yield rows
+        try:
+            yield self._rows
+            while self._fetch_next_page is not None:
+                rows = await self._fetch_next_page()
+                if rows is None:
+                    break
+                yield rows
+        finally:
+            await self.aclose()
 
     async def __aiter__(self):
         async for rows in self.pages():
             for row in rows:
                 yield row
+
+    async def preview(self, max_rows: int = 5) -> ReportPreview:
+        """Return a bounded, non-consuming preview of the first page.
+
+        The first page has already been fetched by the view before the
+        renderer is called.  Peeking at those rows must not advance the
+        pagination callback or remove rows from the stream that the formal
+        output will iterate.
+        """
+        if max_rows < 0:
+            raise ValueError("max_rows must be non-negative")
+        rows = list(self._rows[:max_rows])
+        return ReportPreview(rows=rows, pages_read=1, rows_read=len(rows))
+
+    async def aclose(self) -> None:
+        """Release any reader-owned resource once."""
+        if self._closed:
+            return
+        self._closed = True
+        if self._on_close is None:
+            return
+        result = self._on_close()
+        if inspect.isawaitable(result):
+            await result
 
 
 def _load_json_value(value):
