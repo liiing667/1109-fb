@@ -179,6 +179,47 @@ GlobalID::Locator.locate_many gids
 
 Note the order is maintained in the returned results.
 
+### Batches containing Global IDs from multiple apps
+
+When one request contains Global IDs issued by two applications (for example,
+two public material catalogs), the class names and numeric ids can be identical
+across the apps. Use `locate_many_with_status` to keep each source's result
+separate and to distinguish the three possible lookup outcomes:
+
+```ruby
+report = GlobalID::Locator.locate_many_with_status(
+  [
+    "gid://catalog_a/Material/1",
+    "gid://catalog_b/Material/1",
+    "gid://catalog_a/Material/missing"
+  ]
+)
+
+report.statuses # => [:found, :found, :missing]
+report.records  # => records in input order for the :found positions
+report.by_app   # => { "catalog_a" => [entry, entry], "catalog_b" => [entry] }
+```
+
+Each entry is a `GlobalID::Locator::BatchEntry` with `index`, `gid`, `app`,
+`model_name`, `model_id`, `status`, `record` and `error`. The status is one of
+`:found`, `:missing`, `:unknown` (a transient directory/locator failure),
+`:invalid` or `:disallowed`. Entries are grouped by the normalized app before
+calling that app's registered locator, so a locator never receives GIDs from
+another application. Exact duplicate GIDs are queried once per app group but
+still produce one entry per original position.
+
+If one catalog is temporarily unavailable, its entries are marked `:unknown`
+while the healthy catalog's entries remain `:found` or `:missing`. After the
+catalog recovers, recheck only the unknown positions:
+
+```ruby
+report.retry_unknown!
+report.statuses
+```
+
+`locate_many` also routes mixed-app lists through the correct app locators,
+while a list from a single app keeps the original direct `locate_many` path.
+
 ### Options
 
 Either `GlobalID::Locator.locate` or `GlobalID::Locator.locate_many` supports a hash of options as second parameter. The supported options are:
@@ -197,6 +238,10 @@ Either `GlobalID::Locator.locate` or `GlobalID::Locator.locate_many` supports a 
   ids extracted from the GIDs. In Active Record (and other data stores following the same pattern),
   `#find` will raise an exception if a named ID can't be found. When you set this option to `true`,
   we will use `#where(id: ids)` instead, which does not raise on missing records.
+* `:batch_size` (Only for `locate_many` and the default `BaseLocator`) - When set, ids for each
+  model class are queried in slices of at most this size. This keeps round trips proportional to the
+  number of model groups and batches rather than the total number of items in a several-thousand-item
+  list. Duplicate ids are queried once per model group.
 
 ### Custom App Locator
 
