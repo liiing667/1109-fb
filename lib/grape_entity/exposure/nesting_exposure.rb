@@ -22,6 +22,10 @@ module Grape
           true
         end
 
+        def audit_leaf?
+          false
+        end
+
         def find_nested_exposure(attribute)
           nested_exposures.find_by(attribute)
         end
@@ -37,6 +41,33 @@ module Grape
         end
 
         def serializable_value(entity, options)
+          return serializable_value_without_fallback(entity, options) unless @has_fallback || audit_enabled?(options)
+
+          begin
+            recorder = options[:audit_recorder]
+            before = recorder ? recorder.count : nil
+            result = serializable_value_without_fallback(entity, options)
+            if !@has_fallback && recorder && result.respond_to?(:empty?) &&
+               result.empty? && recorder.count > before
+              Grape::Entity::Audit::OMITTED
+            else
+              result
+            end
+          rescue StandardError => e
+            if @has_fallback
+              fallback = evaluate_fallback(entity, options, e)
+              record_diagnostic(entity, options, fallback, e, true)
+              serialize_value(unwrap_cached_value(fallback))
+            elsif audit_enabled?(options)
+              record_diagnostic(entity, options, Grape::Entity::Audit::OMITTED, e, false)
+              Grape::Entity::Audit::OMITTED
+            else
+              raise
+            end
+          end
+        end
+
+        def serializable_value_without_fallback(entity, options)
           map_entity_exposures(entity, options) do |exposure, nested_options|
             exposure.serializable_value(entity, nested_options)
           end

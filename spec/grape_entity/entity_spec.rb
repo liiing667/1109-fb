@@ -2084,13 +2084,13 @@ describe Grape::Entity do
             bar: 'bar',
             title: { full: { pref: 'title/full/pref', main: 'title/full/main' } },
             social: [
-              { full_name: 'social/full_name', email: { addr: 'social/email/addr' } },
-              { full_name: 'social/full_name', email: { addr: 'social/email/addr' } }
+              { full_name: 'social/0/full_name', email: { addr: 'social/0/email/addr' } },
+              { full_name: 'social/1/full_name', email: { addr: 'social/1/email/addr' } }
             ],
             extra: { key: 'extra/key', value: 'extra/value' },
             nested: [
-              { name: 'nested/name', data: { key: 'nested/data/key', value: 'nested/data/value' } },
-              { name: 'nested/name', data: { key: 'nested/data/key', value: 'nested/data/value' } }
+              { name: 'nested/0/name', data: { key: 'nested/0/data/key', value: 'nested/0/data/value' } },
+              { name: 'nested/1/name', data: { key: 'nested/1/data/key', value: 'nested/1/data/value' } }
             ]
           )
         end
@@ -2110,7 +2110,7 @@ describe Grape::Entity do
 
           expect(subject.serializable_hash).to eq(
             characteristics: [
-              { key: 'character/key', value: 'character/value' }
+              { key: 'character/0/key', value: 'character/0/value' }
             ]
           )
         end
@@ -2129,7 +2129,7 @@ describe Grape::Entity do
 
           expect(subject.serializable_hash).to eq(
             characteristics: [
-              { key: 'key', value: 'value' }
+              { key: '0/key', value: '0/value' }
             ]
           )
         end

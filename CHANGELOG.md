@@ -7,6 +7,7 @@
 
 #### Features
 
+* Add per-field fallbacks and `represent_with_audit` diagnostics, including indexed nested paths and per-representation isolation for audited responses.
 * Your contribution here.
 
 

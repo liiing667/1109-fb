@@ -2,6 +2,7 @@
 
 require 'active_support'
 require 'active_support/core_ext'
+require 'grape_entity/audit'
 
 module Grape
   class Entity
@@ -25,6 +26,10 @@ module Grape
           @documentation = options[:documentation]
           @override = options[:override]
           @conditions = conditions
+          @has_fallback = options.key?(:fallback)
+          @fallback = options[:fallback]
+          @source = options[:source]
+          @freshness = options[:freshness]
         end
 
         def dup(&block)
@@ -70,18 +75,10 @@ module Grape
         end
 
         def serializable_value(entity, options)
-          partial_output = valid_value(entity, options)
-
-          if partial_output.respond_to?(:serializable_hash)
-            partial_output.serializable_hash
-          elsif partial_output.is_a?(Array) && partial_output.all? { |o| o.respond_to?(:serializable_hash) }
-            partial_output.map(&:serializable_hash)
-          elsif partial_output.is_a?(Hash)
-            partial_output.each do |key, value|
-              partial_output[key] = value.serializable_hash if value.respond_to?(:serializable_hash)
-            end
+          if audit_enabled?(options) || @has_fallback
+            serializable_value_with_diagnostics(entity, options)
           else
-            partial_output
+            serialize_value(valid_value(entity, options))
           end
         end
 
@@ -112,7 +109,7 @@ module Grape
           if @attr_path_proc
             entity.exec_with_object(options, &@attr_path_proc)
           else
-            @key
+            key(entity)
           end
         end
 
@@ -120,18 +117,147 @@ module Grape
           @key.respond_to?(:call) ? entity.exec_with_object(@options, &@key) : @key
         end
 
+        def dynamic_key?
+          @key.respond_to?(:call)
+        end
+
         def with_attr_path(entity, options, &block)
           path_part = attr_path(entity, options)
-          options.with_attr_path(path_part, &block)
+          options.with_attr_path_segment(path_part, @attribute, &block)
         end
 
         def override?
           @override
         end
 
+        # Whether a successful value should be retained in a full audit.  A
+        # container exposure delegates to its children, so retaining the
+        # container as well would duplicate the same evidence.
+        def audit_leaf?
+          true
+        end
+
         protected
 
         attr_reader :options
+
+        private
+
+        def serialize_value(partial_output)
+          if partial_output.respond_to?(:serializable_hash)
+            partial_output.serializable_hash
+          elsif partial_output.is_a?(Array) && partial_output.all? { |o| o.respond_to?(:serializable_hash) }
+            partial_output.map(&:serializable_hash)
+          elsif partial_output.is_a?(Hash)
+            partial_output.each do |key, value|
+              partial_output[key] = value.serializable_hash if value.respond_to?(:serializable_hash)
+            end
+          else
+            partial_output
+          end
+        end
+
+        def serializable_value_with_diagnostics(entity, options)
+          begin
+            partial_output = valid_value(entity, options)
+          rescue StandardError => e
+            if @has_fallback
+              partial_output = evaluate_fallback(entity, options, e)
+              record_diagnostic(entity, options, partial_output, e, true)
+              return serialize_value(unwrap_cached_value(partial_output))
+            end
+
+            if audit_enabled?(options)
+              record_diagnostic(entity, options, Grape::Entity::Audit::OMITTED, e, false)
+              return Grape::Entity::Audit::OMITTED
+            end
+
+            raise
+          end
+
+          if audit_retain_all?(options) && audit_leaf?
+            record_diagnostic(entity, options, partial_output, nil, false)
+          end
+          serialize_value(partial_output)
+        end
+
+        def audit_enabled?(options)
+          !options[:audit_recorder].nil?
+        end
+
+        def audit_retain_all?(options)
+          recorder = options[:audit_recorder]
+          recorder ? recorder.retain_all? : false
+        end
+
+        def evaluate_fallback(entity, options, error)
+          evaluate_option(@fallback, entity, options, error: error)
+        end
+
+        def evaluate_source(entity, options)
+          value = evaluate_option(@source, entity, options)
+          value.nil? ? @attribute : value
+        rescue StandardError
+          @attribute
+        end
+
+        def evaluate_freshness(entity, options)
+          freshness = evaluate_option(@freshness, entity, options)
+          if freshness.is_a?(Hash)
+            {
+              source: freshness[:source] || freshness['source'],
+              updated_at: freshness[:updated_at] || freshness['updated_at']
+            }
+          else
+            { source: nil, updated_at: freshness }
+          end
+        rescue StandardError
+          {}
+        end
+
+        def evaluate_option(value, entity, options, error: nil)
+          return value unless value.respond_to?(:call)
+
+          first_argument = error || entity.object
+          case value.arity
+          when 0
+            entity.instance_exec(&value)
+          when 1
+            entity.instance_exec(first_argument, &value)
+          when 2
+            entity.instance_exec(first_argument, options, &value)
+          else
+            entity.instance_exec(error, entity.object, options, &value)
+          end
+        end
+
+        def unwrap_cached_value(value)
+          value.is_a?(Grape::Entity::Audit::Cached) ? value.value : value
+        end
+
+        def record_diagnostic(entity, options, raw_value, error, fallback)
+          recorder = options[:audit_recorder]
+          return unless recorder
+
+          cached = raw_value.is_a?(Grape::Entity::Audit::Cached) ? raw_value : nil
+          freshness = evaluate_freshness(entity, options)
+          recorder.record(
+            path: (options[:attr_path] || []).dup,
+            source_path: (options[:attr_source_path] || []).dup,
+            attribute: @attribute,
+            key: safe_key(entity),
+            source: cached&.source || freshness[:source] || evaluate_source(entity, options),
+            updated_at: cached&.updated_at || freshness[:updated_at],
+            fallback: fallback,
+            error: error
+          )
+        end
+
+        def safe_key(entity)
+          key(entity)
+        rescue StandardError
+          @attribute
+        end
       end
     end
   end

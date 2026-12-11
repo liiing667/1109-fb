@@ -10,6 +10,7 @@ module Grape
           def initialize(exposures)
             @exposures = exposures
             @deep_complex_nesting = nil
+            @has_dynamic_keys = nil
           end
 
           def find_by(attribute)
@@ -59,21 +60,33 @@ module Grape
 
           # Determine if we have any nesting exposures with the same name.
           def deep_complex_nesting?(entity)
-            if @deep_complex_nesting.nil?
-              all_nesting = select(&:nesting?)
-              @deep_complex_nesting =
-                all_nesting
-                .group_by { |exposure| exposure.key(entity) }
-                .any? { |_key, exposures| exposures.length > 1 }
-            else
-              @deep_complex_nesting
-            end
+            return compute_deep_complex_nesting(entity) if dynamic_keys?
+
+            @deep_complex_nesting = compute_deep_complex_nesting(entity) if @deep_complex_nesting.nil?
+            @deep_complex_nesting
           end
 
           private
 
+          def dynamic_keys?
+            if @has_dynamic_keys.nil?
+              @has_dynamic_keys = @exposures.any? do |exposure|
+                exposure.respond_to?(:dynamic_key?) && exposure.dynamic_key?
+              end
+            end
+            @has_dynamic_keys
+          end
+
+          def compute_deep_complex_nesting(entity)
+            all_nesting = select(&:nesting?)
+            all_nesting
+              .group_by { |exposure| exposure.key(entity) }
+              .any? { |_key, exposures| exposures.length > 1 }
+          end
+
           def reset_memoization!
             @deep_complex_nesting = nil
+            @has_dynamic_keys = nil
           end
         end
       end

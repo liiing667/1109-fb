@@ -24,6 +24,7 @@ module Grape
 
         def value(entity, options)
           new_options = options.for_nesting(key(entity))
+          new_options = new_options.merge(nested_audit: true) if options[:audit_recorder]
           using_class.represent(@subexposure.value(entity, options), new_options)
         end
 
@@ -37,6 +38,10 @@ module Grape
                            else
                              @using_class_name
                            end
+        end
+
+        def audit_leaf?
+          false
         end
 
         private

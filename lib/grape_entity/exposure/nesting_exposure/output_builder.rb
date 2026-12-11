@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'grape_entity/audit'
+
 module Grape
   class Entity
     module Exposure
@@ -14,6 +16,8 @@ module Grape
           end
 
           def add(exposure, result)
+            return if result.equal?(Grape::Entity::Audit::OMITTED)
+
             # Save a result array in collections' array if it should be merged
             if result.is_a?(Array) && exposure.for_merge
               @output_collection << result

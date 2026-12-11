@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'grape_entity/audit'
+
 module Grape
   # An Entity is a lightweight structure that allows you to easily
   # represent data from your application in a consistent and abstracted
@@ -189,6 +191,13 @@ module Grape
     # @option options :documentation Define documenation for an exposed
     #   field, typically the value is a hash with two fields, type and desc.
     # @option options :merge This option allows you to merge an exposed field to the root
+    # @option options :default Value used when the exposed value is blank.
+    # @option options :fallback Value or callable used when the exposed source raises.
+    #   A Grape::Entity::Audit::Cached fallback also supplies its source and date.
+    # @option options :source Label or callable recorded as the field's source in
+    #   audit diagnostics. Defaults to the original attribute name.
+    # @option options :freshness Date or callable recorded as the field's freshness
+    #   in audit diagnostics. A Hash may provide :updated_at and :source.
     #
     # rubocop:disable-next Layout/LineLength
     def self.expose(*args, &block)
@@ -440,18 +449,52 @@ module Grape
     # @option options :except [Array] all the fields that should not be returned
     def self.represent(objects, options = {})
       @present_collection ||= nil
+      base_options = options.is_a?(Options) ? options.dup : Options.new(options)
+
       if objects.respond_to?(:to_ary) && !@present_collection
         root_element = root_element(:collection_root)
-        inner = objects.to_ary.map { |object| new(object, options.reverse_merge(collection: true)).presented }
+        inner = objects.to_ary.each_with_index.map do |object, index|
+          item_options = base_options.reverse_merge(collection: true).append_array_index(index)
+          new(object, item_options).presented
+        end
       else
         objects = { @collection_name => objects } if @present_collection
         root_element = root_element(:root)
-        inner = new(objects, options).presented
+        inner = new(objects, base_options).presented
       end
 
       root_element = options[:root] if options.key?(:root)
 
       root_element ? { root_element => inner } : inner
+    end
+
+    # Represents one or more objects and returns an Audit::Response.  The
+    # response exposes the ordinary serialized data plus the diagnostics that
+    # were actually retained (fallbacks, errors and, when +retain_all+ is
+    # true, the successful fields as well).
+    #
+    # @param objects [Object or Array] the object(s) to represent.
+    # @param options [Hash] the usual representation options.
+    # @option options :audit_retain_all [true, false] retain successful fields
+    #   in addition to fallbacks and errors.
+    def self.represent_with_audit(objects, options = {})
+      if options.is_a?(Options)
+        attr_path = options.attr_path
+        attr_source_path = options.attr_source_path
+        options = options.opts_hash.dup
+        options[:attr_path] = attr_path.dup if attr_path
+        options[:attr_source_path] = attr_source_path.dup if attr_source_path
+      else
+        options = options.dup
+      end
+      retain_all = options.delete(:audit_retain_all) || options.delete(:retain_all)
+      recorder = options[:audit_recorder] || Audit::Recorder.new(retain_all: retain_all)
+      options[:audit] = true
+      options[:audit_recorder] = recorder
+      options[:serializable] = true
+
+      data = represent(objects, options)
+      Audit::Response.new(data: data, diagnostics: recorder.diagnostics)
     end
 
     # This method returns the entity's root or collection root node, or its parent's
@@ -487,7 +530,22 @@ module Grape
     def initialize(object, options = {})
       @object = object
       @options = options.is_a?(Options) ? options : Options.new(options)
+      if @options[:audit] && !@options[:audit_recorder]
+        @owns_audit_recorder = true
+        @options = @options.merge(
+          audit_recorder: Audit::Recorder.new(
+            retain_all: @options[:audit_retain_all] || @options[:retain_all]
+          )
+        )
+      end
       @delegator = Delegator.new(object)
+    end
+
+    # Diagnostics retained for this entity's last representation.  Returns an
+    # empty array when auditing was not enabled.
+    def audit_diagnostics
+      recorder = @options[:audit_recorder]
+      recorder ? recorder.diagnostics : []
     end
 
     def root_exposures
@@ -517,8 +575,12 @@ module Grape
       return nil if object.nil?
 
       opts = options.merge(runtime_options || {})
+      if @owns_audit_recorder && !opts[:nested_audit]
+        @options[:audit_recorder]&.clear
+      end
 
-      root_exposure.serializable_value(self, opts)
+      result = root_exposure.serializable_value(self, opts)
+      result.equal?(Audit::OMITTED) && !opts[:nested_audit] ? {} : result
     end
 
     def exec_with_object(options, &block)
@@ -645,6 +707,9 @@ module Grape
       expose_nil
       override
       default
+      fallback
+      source
+      freshness
     ].to_set.freeze
 
     # Merges the given options with current block options.

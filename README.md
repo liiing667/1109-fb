@@ -25,6 +25,7 @@
       - [Format Before Exposing](#format-before-exposing)
       - [Expose Nil](#expose-nil)
       - [Default Value](#default-value)
+      - [Fallbacks and Auditing](#fallbacks-and-auditing)
       - [Documentation](#documentation)
     - [Options Hash](#options-hash)
       - [Passing Additional Option To Nested Exposure](#passing-additional-option-to-nested-exposure)
@@ -511,6 +512,39 @@ module  Entities
 end
 ```
 
+#### Fallbacks and Auditing
+
+An exposure may declare a fallback that is used when the source raises.  A
+fallback can be a literal value, a callable, or a
+`Grape::Entity::Audit::Cached` value carrying the source and date of the cached
+data.
+
+```ruby
+expose :status,
+       fallback: Grape::Entity::Audit::Cached.new('unknown', source: :cache, updated_at: Date.yesterday)
+```
+
+Use `represent_with_audit` when the caller needs to inspect which fields came
+from a fallback, their source and their freshness:
+
+```ruby
+response = API::Entities::Status.represent_with_audit(status, serializable: true)
+response.data          # the ordinary serialized hash
+response.diagnostics   # fallbacks and errors, one entry per field path
+response.fallbacks     # only fields that used a fallback
+```
+
+Diagnostics are scoped to one representation.  Paths include array indexes,
+so an entry that failed cannot make a sibling entry look stale.  Pass
+`audit_retain_all: true` to retain successful fields as
+well.  Without that flag only failures and fallbacks are kept, which keeps the
+normal long-list serialization path free of diagnostic storage.
+
+An audited field that raises without a fallback is left out of the serialized
+data and recorded as an error; its siblings still render.  The normal
+whole-failure behaviour is unchanged: without auditing, if a field raises and
+has no fallback, the original exception is raised.
+
 #### Documentation
 
 Expose documentation with the field. Gets bubbled up when used with Grape and various API documentation systems.
@@ -573,6 +607,11 @@ or runtime exposure via `options[:attr_path]`.
 
 The attribute path is an array. The last item of this array is the name (alias) of current attribute.
 If the attribute is nested, the former items are names (aliases) of its ancestor attributes.
+Collection entries also contribute their numeric index to the path, so each entry has a
+distinct path.  Pass `attr_path_indices: false` to omit those indexes.
+During auditing, `options[:attr_source_path]` contains the original attribute names, which
+stays unambiguous when two fields share the same output alias.
+`options[:attr_source]` is the current field's original attribute.
 
 Example:
 
@@ -585,6 +624,8 @@ class Status < Grape::Entity
       expose :c  # path is [:a, :xx, :c]
     end
   end
+
+  expose :items, using: ItemEntity # path is [:items, 0, :name], [:items, 1, :name], ...
 end
 ```
 
