@@ -12,6 +12,16 @@ Unreleased
 
 **Bug fixes:**
 
+- Fixed ``as_of()``/``as_instances()`` querysets so that ``pk`` lookups nested
+  inside ``Q`` objects (e.g. ``Q(pk=...) | Q(...)``) and ``pk`` lookups passed
+  to ``exclude()`` are mapped to the original model's primary key instead of
+  the historical record's ``history_id``; this also makes results independent
+  of the order of the branches of an ``OR``
+- Fixed ``latest_of_each()`` returning more than one row per primary key when
+  historical records share the same ``history_date``: ties are now resolved
+  with the highest ``history_id``, making ``as_of()`` snapshots and pagination
+  deterministic
+
 
 **Other changes:**
 

@@ -3,6 +3,7 @@ from operator import attrgetter
 
 from django.contrib.auth import get_user_model
 from django.db import IntegrityError
+from django.db.models import Q
 from django.test import TestCase, override_settings, skipUnlessDBFeature
 
 from simple_history.manager import SIMPLE_HISTORY_REVERSE_ATTR_NAME
@@ -256,6 +257,216 @@ class AsOfTestCaseWithoutSetUp(TestCase):
         self.assertEqual(RankedDocument.history.as_of(t1).get().rank, 21)
         self.assertListEqual(
             [d.rank for d in RankedDocument.history.as_of(t2)], [22, 30]
+        )
+
+    def _set_up_state_change_after_cutoff(self):
+        """Two documents; doc1's state (rank) changes after the cutoff date."""
+        now = datetime.now()
+        cutoff = now - timedelta(days=5)
+        doc1 = RankedDocument.objects.create(rank=10)
+        doc1.rank = 20
+        doc1.save()
+        doc2 = RankedDocument.objects.create(rank=30)
+        historical = RankedDocument.history.model
+        historical.objects.filter(history_type="+", id=doc1.id).update(
+            history_date=now - timedelta(days=10)
+        )
+        historical.objects.filter(history_type="~", id=doc1.id).update(
+            history_date=now - timedelta(days=1)
+        )
+        historical.objects.filter(history_type="+", id=doc2.id).update(
+            history_date=now - timedelta(days=10)
+        )
+        return cutoff, doc1, doc2
+
+    def test_as_of_filters_on_historical_state_not_current_state(self):
+        # A state change happening after the cutoff must not cause the object
+        # to be excluded: filters run against the state as of the cutoff.
+        cutoff, doc1, doc2 = self._set_up_state_change_after_cutoff()
+        snapshot = RankedDocument.history.as_of(cutoff)
+        self.assertSetEqual(
+            {(d.id, d.rank) for d in snapshot},
+            {(doc1.id, 10), (doc2.id, 30)},
+        )
+        # the new state (20) did not exist yet at the cutoff, so excluding it
+        # must not remove doc1 (which still had rank 10 back then)
+        self.assertSetEqual(
+            {(d.id, d.rank) for d in snapshot.exclude(rank=20)},
+            {(doc1.id, 10), (doc2.id, 30)},
+        )
+
+    def test_as_of_q_object_pk_uses_original_primary_key(self):
+        # `pk` nested inside a Q object must target the original model's
+        # primary key and not the historical record's history_id.
+        cutoff, doc1, doc2 = self._set_up_state_change_after_cutoff()
+        snapshot = RankedDocument.history.as_of(cutoff)
+        expected = {(doc1.id, 10), (doc2.id, 30)}
+        self.assertSetEqual(
+            {
+                (d.id, d.rank)
+                for d in snapshot.filter(Q(pk=doc1.id) | Q(rank=30))
+            },
+            expected,
+        )
+        self.assertSetEqual(
+            {
+                (d.id, d.rank)
+                for d in snapshot.filter(Q(rank=30) | Q(pk=doc1.id))
+            },
+            expected,
+        )
+        # negated / lookup-style pk inside Q must be translated as well
+        self.assertSetEqual(
+            {(d.id, d.rank) for d in snapshot.filter(~Q(pk=doc2.id))},
+            {(doc1.id, 10)},
+        )
+        self.assertSetEqual(
+            {
+                (d.id, d.rank)
+                for d in snapshot.filter(Q(pk__in=[doc1.id, doc2.id]))
+            },
+            expected,
+        )
+
+    def test_as_of_or_ordering_and_exclude_order_are_stable(self):
+        # Swapping the two sides of an OR, or applying exclude() on either
+        # side, must return the same set of rows.
+        cutoff, doc1, doc2 = self._set_up_state_change_after_cutoff()
+        expected = {(doc1.id, 10), (doc2.id, 30)}
+        variants = [
+            RankedDocument.history.as_of(cutoff)
+            .filter(Q(pk=doc1.id) | Q(rank=30))
+            .exclude(rank=20),
+            RankedDocument.history.as_of(cutoff)
+            .filter(Q(rank=30) | Q(pk=doc1.id))
+            .exclude(rank=20),
+            RankedDocument.history.as_of(cutoff)
+            .exclude(rank=20)
+            .filter(Q(pk=doc1.id) | Q(rank=30)),
+            RankedDocument.history.as_of(cutoff)
+            .exclude(rank=20)
+            .filter(Q(rank=30) | Q(pk=doc1.id)),
+        ]
+        for queryset in variants:
+            self.assertSetEqual(
+                {(d.id, d.rank) for d in queryset}, expected
+            )
+
+    def test_as_of_exclude_pk_uses_original_primary_key(self):
+        cutoff, doc1, doc2 = self._set_up_state_change_after_cutoff()
+        snapshot = RankedDocument.history.as_of(cutoff)
+        self.assertSetEqual(
+            {(d.id, d.rank) for d in snapshot.exclude(pk=doc1.id)},
+            {(doc2.id, 30)},
+        )
+        self.assertSetEqual(
+            {
+                (d.id, d.rank)
+                for d in snapshot.exclude(Q(pk=doc1.id) | Q(rank=30))
+            },
+            set(),
+        )
+
+    def test_latest_of_each_deterministic_for_identical_history_dates(self):
+        # Two historical records with the same history_date represent a
+        # non-unique state at that time; only the latest (highest history_id)
+        # may be returned, so each primary key contributes a single row.
+        document = RankedDocument.objects.create(rank=40)
+        document.rank = 41
+        document.save()
+        same_date = datetime.now() - timedelta(days=2)
+        RankedDocument.history.model.objects.filter(id=document.id).update(
+            history_date=same_date
+        )
+        latest = RankedDocument.history.filter(
+            history_date__lte=datetime.now()
+        ).latest_of_each()
+        self.assertEqual(latest.count(), 1)
+        record = latest.get()
+        self.assertEqual(record.rank, 41)
+        self.assertEqual(
+            RankedDocument.history.as_of(datetime.now()).count(), 1
+        )
+        self.assertEqual(
+            RankedDocument.history.as_of(datetime.now()).get().rank, 41
+        )
+
+    def test_as_of_repeated_at_same_point_returns_identical_set(self):
+        cutoff, doc1, doc2 = self._set_up_state_change_after_cutoff()
+        first = list(RankedDocument.history.as_of(cutoff))
+        second = list(RankedDocument.history.as_of(cutoff))
+        self.assertEqual(
+            [(d.id, d.rank) for d in first],
+            [(d.id, d.rank) for d in second],
+        )
+        # the ordinary current query is unaffected by as_of filtering
+        self.assertSetEqual(
+            {(d.id, d.rank) for d in RankedDocument.objects.all()},
+            {(doc1.id, 20), (doc2.id, 30)},
+        )
+
+    def test_as_of_delete_then_reregister_same_primary_key(self):
+        document = RankedDocument.objects.create(rank=50)
+        primary_key = document.pk
+        document.delete()
+        RankedDocument.objects.create(pk=primary_key, rank=51)
+        historical = RankedDocument.history.model
+        base = datetime.now() - timedelta(days=10)
+        historical.objects.filter(
+            id=primary_key, history_type="+", rank=50
+        ).update(history_date=base)
+        historical.objects.filter(id=primary_key, history_type="-").update(
+            history_date=base + timedelta(days=1)
+        )
+        historical.objects.filter(
+            id=primary_key, history_type="+", rank=51
+        ).update(history_date=base + timedelta(days=2))
+
+        # before the deletion the original row is visible
+        before_delete = RankedDocument.history.as_of(
+            base + timedelta(hours=12)
+        )
+        self.assertEqual(
+            [(d.pk, d.rank) for d in before_delete],
+            [(primary_key, 50)],
+        )
+        # between deletion and re-registration the key is absent
+        during_gap = RankedDocument.history.as_of(
+            base + timedelta(days=1, hours=12)
+        )
+        self.assertFalse(list(during_gap))
+        # after re-registration the new row is visible
+        after_reregister = RankedDocument.history.as_of(
+            base + timedelta(days=3)
+        )
+        self.assertEqual(
+            [(d.pk, d.rank) for d in after_reregister],
+            [(primary_key, 51)],
+        )
+
+    def test_as_of_pagination_returns_one_row_per_primary_key(self):
+        document = RankedDocument.objects.create(rank=40)
+        document.rank = 41
+        document.save()
+        same_date = datetime.now() - timedelta(days=2)
+        RankedDocument.history.model.objects.filter(id=document.id).update(
+            history_date=same_date
+        )
+        RankedDocument.objects.create(rank=30)
+        snapshot = RankedDocument.history.as_of(datetime.now())
+        self.assertEqual(snapshot.count(), 2)
+        # pages must be disjoint and together cover the full snapshot
+        page_one = list(snapshot[:1])
+        page_two = list(snapshot[1:2])
+        self.assertEqual(len(page_one), 1)
+        self.assertEqual(len(page_two), 1)
+        self.assertNotEqual(
+            [d.pk for d in page_one], [d.pk for d in page_two]
+        )
+        self.assertFalse(list(snapshot[2:3]))
+        self.assertEqual(
+            {d.pk for d in page_one + page_two},
+            {d.pk for d in snapshot},
         )
 
 

@@ -135,6 +135,15 @@ returning instances or historical records.  When the queryset is returning
 instances, `pk` is mapped to the original model's primary key field.
 When the queryset is returning historical records, `pk` refers to the
 `history_id` primary key.
+This mapping also applies to `pk` lookups nested inside `Q` objects (for
+example `Q(pk=...) | Q(...)`) and to `exclude()`, so the result of a query
+does not depend on the order of the branches of an `OR`.
+
+Each primary key contributes at most one row to an `as_of` query.  If several
+historical records of the same object share the same `history_date`, the
+record with the highest `history_id` is treated as the latest one, which keeps
+pagination deterministic and guarantees that querying the same point in time
+always returns the same set of rows.
 
 
 is_historic and to_historic

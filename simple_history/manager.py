@@ -1,3 +1,5 @@
+import copy
+
 from django.conf import settings
 from django.db import models
 from django.db.models import Exists, OuterRef, Q, QuerySet
@@ -49,23 +51,74 @@ class HistoricalQuerySet(QuerySet):
         type's primary key, and not the history_id (historical record's
         primary key); this happens frequently with DRF.
         """
-        if self._as_instances and "pk" in kwargs:
-            kwargs[self._pk_attr] = kwargs.pop("pk")
+        if self._as_instances:
+            args = [self._translate_pk_q(arg) for arg in args]
+            if "pk" in kwargs:
+                kwargs[self._pk_attr] = kwargs.pop("pk")
         return super().filter(*args, **kwargs)
+
+    def exclude(self, *args, **kwargs) -> "HistoricalQuerySet":
+        """
+        Mirror the `pk` translation performed by `filter()` so that `exclude()`
+        also filters based on the original type's primary key (and not the
+        history_id) while the queryset is returning instances.
+        """
+        if self._as_instances:
+            args = [self._translate_pk_q(arg) for arg in args]
+            if "pk" in kwargs:
+                kwargs[self._pk_attr] = kwargs.pop("pk")
+        return super().exclude(*args, **kwargs)
+
+    def _translate_pk_q(self, q: Q) -> Q:
+        """
+        Recursively rewrite any `pk` lookup (including nested ones, e.g.
+        `Q(pk=...) | Q(...)` and `~Q(pk__in=...)`) so that it references the
+        original type's primary key field instead of the historical record's
+        `history_id` primary key.
+        """
+
+        def translate(node: Q) -> Q:
+            translated_children = []
+            for child in node.children:
+                if isinstance(child, Q):
+                    translated_children.append(translate(child))
+                else:
+                    lookup, value = child
+                    if lookup == "pk":
+                        lookup = self._pk_attr
+                    elif lookup.startswith("pk__"):
+                        lookup = f"{self._pk_attr}__{lookup[len('pk__') :]}"
+                    translated_children.append((lookup, value))
+            node.children = translated_children
+            return node
+
+        return translate(copy.deepcopy(q))
 
     def latest_of_each(self) -> "HistoricalQuerySet":
         """
         Ensures results in the queryset are the latest historical record for each
         primary key. This includes deletion records.
+
+        When multiple historical records of the same object share the same
+        ``history_date`` (for example records created in a bulk operation), the
+        record with the highest ``history_id`` is considered the latest, so each
+        primary key contributes at most one row.
         """
         # Subquery for finding the records that belong to the same history-tracked
         # object as the record from the outer query (identified by `_pk_attr`),
         # and that have a later `history_date` than the outer record.
         # The very latest record of a history-tracked object should be excluded from
         # this query - which will make it included in the `~Exists` query below.
+        # Records sharing the exact same `history_date` are disambiguated with the
+        # auto-incrementing `history_id`, which also matches the historical model
+        # ordering (`-history_date`, `-history_id`).
         later_records = self.filter(
             Q(**{self._pk_attr: OuterRef(self._pk_attr)}),
-            Q(history_date__gt=OuterRef("history_date")),
+            Q(history_date__gt=OuterRef("history_date"))
+            | Q(
+                history_date=OuterRef("history_date"),
+                history_id__gt=OuterRef("history_id"),
+            ),
         )
 
         # Filter the records to only include those for which the `later_records`
