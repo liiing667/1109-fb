@@ -8,6 +8,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Added
 
+- New `Dry::Monads::TaskRegistry` for coordinating interleaved async tasks,
+  such as an outbound check fanning out to several warehouse sites. It
+  preserves the registration order, exposes per-site status
+  (`pending`/`running`/`success`/`failure`/`cancelled`), stores terminal
+  business results so repeated reads never re-run a task, supports
+  cancelling a round while keeping results already produced, and bounds
+  block-based concurrency with a `capacity` so a released slot is claimed
+  by exactly one queued task.
+
 ### Changed
 
 ### Deprecated
