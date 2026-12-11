@@ -31,3 +31,9 @@ SUPERUSER_ONLY = getattr(settings, "CONSTANCE_SUPERUSER_ONLY", True)
 IGNORE_ADMIN_VERSION_CHECK = getattr(settings, "CONSTANCE_IGNORE_ADMIN_VERSION_CHECK", False)
 
 DETECT_ASYNCIO = getattr(settings, "CONSTANCE_DETECT_ASYNCIO", True)
+
+# Optional versioned grouped-release policy.  These are deliberately plain data
+# so callers can also construct ReleaseService(rules=..., groups=...) directly.
+RELEASE_GROUPS = getattr(settings, "CONSTANCE_RELEASE_GROUPS", {})
+RELEASE_RULES = getattr(settings, "CONSTANCE_RELEASE_RULES", {})
+RELEASE_GROUP_RULES = getattr(settings, "CONSTANCE_RELEASE_GROUP_RULES", {})

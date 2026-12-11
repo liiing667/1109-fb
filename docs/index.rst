@@ -523,6 +523,7 @@ More documentation
 
    backends
    testing
+   releases
    changes
 
 Indices and tables
