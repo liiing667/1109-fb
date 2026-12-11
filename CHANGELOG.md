@@ -2,6 +2,10 @@
 
 All notable changes to this project will be documented in this file.
 
+## Unreleased
+
+* Added: `ActiveType::RelationPage` for stable, de-duplicated pagination of cast relations with one-to-many joins.
+
 ## 2.8.0 (2026-01-22)
 * Added: Add support `attributes_for_inspect` on ActiveType::Object.
   Tanks to @makmic.

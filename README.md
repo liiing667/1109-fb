@@ -394,6 +394,28 @@ sign_up = adult_sign_ups.find(1)
 sign_up.is_a?(SignUp) # => true
 ```
 
+When a filtered relation joins one-to-many associations, a plain `LIMIT/OFFSET`
+page can contain duplicate base records and push a distinct record off the page.
+Use `ActiveType::RelationPage` to paginate the distinct base primary keys in the
+database and then load the cast records for that stable page:
+
+```ruby
+queue = ActiveType.cast(
+  Material.where(business_scope: selected_scope),
+  ApprovalMaterial
+).joins(:approved_reviews).order(:priority, :id)
+
+page = ActiveType::RelationPage.call(queue, page: params[:page], per_page: 20)
+page.records      # unique ApprovalMaterial records, in stable page order
+page.ids          # primary keys returned by the bounded key query
+page.total_count  # count of distinct base records
+page.total_pages
+```
+
+The key query applies `GROUP BY` to the base primary key and its own `LIMIT/OFFSET`;
+the full joined result is never loaded into the application for normal pagination.
+
+
 
 If you need to add some special logic after casting you can add an `after_cast` method:
 

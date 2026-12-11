@@ -10,6 +10,7 @@ module ActiveType
   autoload :Object
   autoload :Record
   autoload :Util
+  autoload :RelationPage
 
   # Make Util methods available under the `ActiveType` namespace
   # like `ActiveType.cast(...)`

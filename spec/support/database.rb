@@ -42,4 +42,16 @@ database.rewrite_schema! do
     t.string :other_string
   end
 
+  create_table :approval_materials do |t|
+    t.string :business_scope, null: false
+    t.string :status, null: false
+    t.integer :sort_rank, null: false
+  end
+
+  create_table :approval_reviews do |t|
+    t.integer :material_id, null: false
+    t.string :role, null: false
+    t.string :status, null: false
+  end
+
 end
