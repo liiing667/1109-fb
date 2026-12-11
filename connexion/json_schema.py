@@ -9,7 +9,7 @@ import os
 import typing as t
 import urllib.parse
 import urllib.request
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from copy import deepcopy
 
 import requests
@@ -155,6 +155,61 @@ def validate_writeOnly(validator, wo, instance, schema):
     yield ValidationError("Property is write-only")
 
 
+def _canonical_json_value(value: t.Any) -> t.Tuple[t.Any, ...]:
+    """Return a hashable representation matching JSON Schema equality.
+
+    This intentionally treats booleans as distinct from numbers, while ``1``
+    and ``1.0`` remain equal, mirroring ``jsonschema``'s ``unbool``/``equal``
+    semantics. It lets ``uniqueItems`` run in linear time for arrays of objects
+    instead of falling back to pairwise comparisons.
+    """
+    if value is True:
+        return ("boolean", True)
+    if value is False:
+        return ("boolean", False)
+    if value is None:
+        return ("null",)
+    if isinstance(value, str):
+        return ("string", value)
+    if isinstance(value, (int, float)):
+        return ("number", value)
+    if isinstance(value, Mapping):
+        return (
+            "object",
+            tuple(
+                sorted(
+                    (str(key), _canonical_json_value(item))
+                    for key, item in value.items()
+                )
+            ),
+        )
+    if isinstance(value, Sequence):
+        return ("array", tuple(_canonical_json_value(item) for item in value))
+    return ("other", repr(value))
+
+
+def validate_unique_items(validator, unique, instance, schema):
+    """Validate ``uniqueItems`` without quadratic scans for object arrays."""
+    if not unique or not validator.is_type(instance, "array"):
+        return
+
+    seen: t.Dict[t.Tuple[t.Any, ...], int] = {}
+    for index, item in enumerate(instance):
+        key = _canonical_json_value(item)
+        previous = seen.get(key)
+        if previous is not None:
+            message = "Array has non-unique elements"
+            if len(instance) <= 100:
+                rendered = f"{instance!r} has non-unique elements"
+                if len(rendered) <= 512:
+                    message = rendered
+            error = ValidationError(message)
+            error.duplicate_indexes = (previous, index)
+            yield error
+            return
+        seen[key] = index
+
+
 NullableTypeValidator = allow_nullable(Draft4Validator.VALIDATORS["type"])
 NullableEnumValidator = allow_nullable(Draft4Validator.VALIDATORS["enum"])
 
@@ -163,6 +218,7 @@ Draft4RequestValidator = extend(
     {
         "type": NullableTypeValidator,
         "enum": NullableEnumValidator,
+        "uniqueItems": validate_unique_items,
     },
 )
 
