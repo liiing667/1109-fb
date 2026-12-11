@@ -126,10 +126,11 @@ describe 'ViewCollection' do
         expect(view_collection.transformers(:nested_view)).to include(transformer)
       end
 
-      it 'should only return unique transformers' do
+      it 'preserves separate declarations that reference the same transformer object' do
         includes_view.add_transformer(transformer)
         transformers = view_collection.transformers(:nested_view)
-        expect(transformers.uniq.length == transformers.length).to eq(true)
+        expect(transformers).to eq([transformer, transformer])
+        expect(transformers).to be_frozen
       end
 
       it 'should return transformers in the correct order' do
@@ -141,8 +142,99 @@ describe 'ViewCollection' do
         nested_view.add_transformer(nested_view_transformer)
 
         expect(view_collection.transformers(:nested_view)).to eq([
-          default_transformer, nested_view_transformer, includes_view_transformer, transformer
+          default_transformer, transformer, includes_view_transformer, nested_view_transformer
         ])
+      end
+    end
+
+    context 'with a shared inclusion graph' do
+      it 'visits a shared view once and preserves depth-first declaration order' do
+        shared_transformer = Blueprinter::Transformer.new
+        left_transformer = Blueprinter::Transformer.new
+        right_transformer = Blueprinter::Transformer.new
+        root_transformer = Blueprinter::Transformer.new
+
+        collection = Blueprinter::ViewCollection.new
+        shared_view = collection[:shared]
+        shared_view.add_transformer(shared_transformer)
+
+        left_view = collection[:left]
+        left_view.include_view(:shared)
+        left_view.add_transformer(left_transformer)
+
+        right_view = collection[:right]
+        right_view.include_view(:shared)
+        right_view.add_transformer(right_transformer)
+
+        root_view = collection[:root]
+        root_view.include_views(:left, :right)
+        root_view.add_transformer(root_transformer)
+
+        expect(collection.transformers(:root)).to eq([
+          shared_transformer,
+          left_transformer,
+          right_transformer,
+          root_transformer
+        ])
+      end
+
+      it 'keeps the traversal order tied to the declared branch order after swapping branches' do
+        shared_transformer = Blueprinter::Transformer.new
+        left_transformer = Blueprinter::Transformer.new
+        right_transformer = Blueprinter::Transformer.new
+
+        build_collection = lambda do |branch_order|
+          collection = Blueprinter::ViewCollection.new
+          collection[:shared].add_transformer(shared_transformer)
+          collection[:left].include_view(:shared)
+          collection[:left].add_transformer(left_transformer)
+          collection[:right].include_view(:shared)
+          collection[:right].add_transformer(right_transformer)
+          collection[:root].include_views(*branch_order)
+          collection
+        end
+
+        first_order = build_collection.call(%i[left right])
+        second_order = build_collection.call(%i[right left])
+
+        expect(first_order.transformers(:root)).to eq([
+          shared_transformer, left_transformer, right_transformer
+        ])
+        expect(second_order.transformers(:root)).to eq([
+          shared_transformer, right_transformer, left_transformer
+        ])
+      end
+
+      it 'preserves repeated declarations of the same transformer class' do
+        same_transformer_type = Class.new(Blueprinter::Transformer)
+        collection = Blueprinter::ViewCollection.new
+        view = collection[:view]
+        view.add_transformer(same_transformer_type)
+        view.add_transformer(same_transformer_type)
+
+        expect(collection.transformers(:view)).to eq([
+          same_transformer_type, same_transformer_type
+        ])
+      end
+
+      it 'does not expand a shared view once per inclusion path' do
+        shared_transformer = Blueprinter::Transformer.new
+        collection = Blueprinter::ViewCollection.new
+        collection[:shared].add_transformer(shared_transformer)
+
+        branch_names = 200.times.map do |index|
+          branch_name = :"branch_#{index}"
+          branch = collection[branch_name]
+          branch.include_view(:shared)
+          branch.add_transformer(Blueprinter::Transformer.new)
+          branch_name
+        end
+
+        collection[:root].include_views(*branch_names)
+        plan = collection.transformers(:root)
+
+        expect(plan.length).to eq(201)
+        expect(plan.count(shared_transformer)).to eq(1)
       end
     end
 

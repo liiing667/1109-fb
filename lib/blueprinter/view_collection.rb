@@ -120,9 +120,10 @@ module Blueprinter
     end
 
     def build_transformers(view_name)
-      included_transformers = gather_transformers_from_included_views(view_name).reverse
-      all_transformers = [*views[:default].view_transformers, *included_transformers].uniq
-      all_transformers.empty? ? Blueprinter.configuration.default_transformers : all_transformers
+      transformer_plan = build_transformer_plan(view_name)
+      return Blueprinter.configuration.default_transformers if transformer_plan.empty?
+
+      transformer_plan
     end
 
     # @param [String] view_name
@@ -167,14 +168,48 @@ module Blueprinter
       end
     end
 
-    def gather_transformers_from_included_views(view_name)
-      current_view = views[view_name]
-      already_included_transformers = current_view.included_view_names.flat_map do |included_view_name|
-        next [] if view_name == included_view_name
+    # Builds the ordered declaration plan for one rendered view.
+    #
+    # View nodes are visited once per plan, so a shared view reached through several inclusion paths contributes
+    # its declarations once. Transformer callables are not deduplicated: two declarations of the same class or
+    # instance are separate steps and must both run. The order is a depth-first, post-order traversal of the
+    # inclusion graph, followed by the rendered view's own declarations; the default view's declarations are the
+    # initial base layer.
+    def build_transformer_plan(view_name)
+      plan = []
 
-        gather_transformers_from_included_views(included_view_name)
+      if view_name == :default
+        collect_view_tree(view_name, {}, plan)
+        return plan
       end
-      [*already_included_transformers, *current_view.view_transformers].uniq
+
+      plan.concat(views[:default].view_transformers)
+      visited = { view_name => true }
+      views[view_name].included_view_names.each do |included_view_name|
+        next if included_view_name == view_name
+
+        collect_view_tree(included_view_name, visited, plan, skip_default_self: true)
+      end
+      plan.concat(views[view_name].view_transformers)
+
+      plan
+    end
+
+    def collect_view_tree(view_name, visited, plan, skip_default_self: false)
+      return if visited.key?(view_name)
+
+      visited[view_name] = true
+      current_view = views[view_name]
+
+      current_view.included_view_names.each do |included_view_name|
+        next if included_view_name == view_name
+
+        collect_view_tree(included_view_name, visited, plan, skip_default_self:)
+      end
+
+      return if skip_default_self && view_name == :default
+
+      plan.concat(current_view.view_transformers)
     end
   end
 end

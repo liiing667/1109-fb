@@ -199,11 +199,14 @@ module Blueprinter
         end
       end
 
-      # Specify one transformer to be included for serialization.
-      # Takes a class which extends Blueprinter::Transformer
+      # Adds one transformer declaration to the current view's compiled plan.
       #
-      # @param class name [Class] which implements the method transform to include for
-      #   serialization.
+      # Each call records a separate declaration. Repeated calls with the same class or instance are preserved
+      # and run in the compiled declaration order; the same view reached through multiple inclusion paths is
+      # compiled once as a view node.
+      #
+      # @param transformer [Class<Blueprinter::Transformer>, Blueprinter::Transformer] A transformer class
+      #   implementing `transform`, or a transformer instance responding to `transform`.
       #
       #
       # @example Specifying a DynamicFieldTransformer transformer for including dynamic fields to be serialized.
@@ -229,7 +232,7 @@ module Blueprinter
       #     end
       #   end
       #
-      # @return [Array<Class>] an array of transformers
+      # @return [Array<Class, Blueprinter::Transformer>] the current view's transformer declarations
       def transform(transformer)
         current_view.add_transformer(transformer)
       end

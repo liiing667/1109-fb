@@ -1,5 +1,6 @@
 ## Unreleased
 - 💅 [ENHANCEMENT] Marks `Transformer`, `AutoExtractor`, and the `AutoExtractor#extractor` override hook as public API, matching the README's subclassing docs. See [#612](https://github.com/procore-oss/blueprinter/pull/612). Thanks to [@lessthanjacob](https://github.com/lessthanjacob).
+- ‼️ [BREAKING] [BUGFIX] Compiles transformer declarations as an ordered inclusion graph: repeated `transform` declarations using the same class or instance now each run, a shared view reached through multiple inclusion paths contributes its transformers only once, and nested transformers run in stable depth-first definition order with the rendered view's own transformers last. This changes execution order for overlapping transformers and stops collapsing distinct declarations by callable equality.
 
 ## 1.3.0 - 2026/04/14
 - 🚀 [FEATURE] Adds support for `Symbol#to_proc` syntax in fields and identifiers. See [#546](https://github.com/procore-oss/blueprinter/pull/546). Thanks to [@tob1k](https://github.com/tob1k).

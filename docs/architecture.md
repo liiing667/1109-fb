@@ -2,7 +2,7 @@
 title: "Architecture"
 type: explanation
 description: "Build a working model of how a blueprint is defined, compiled, and rendered, and why each mechanism has its shape."
-generated: { by: claude-code/claude-opus-5-5, at: "2026-10-21T23:22:41Z" }
+generated: { by: codex-cli/auto-model-urm, at: "2026-12-11T19:32:00Z" }
 verified:
   - { by: human:lessthanjacob, at: "2026-10-21T23:24:23Z" }
 ---
@@ -199,11 +199,15 @@ class T < Blueprinter::Base
   view(:v) { transform V1; transform V2 }
   view(:w) { include_view :v; transform W1 }
 end
-# :v runs D1, D2, V2, V1
-# :w runs D1, D2, W1, V2, V1
+# :v runs D1, D2, V1, V2
+# :w runs D1, D2, V1, V2, W1
 ```
 
-The `:default` view's transformers run first, in definition order. Then come the view's own transformers, then those of included views, nearest first, and within each of those views the transformers run in reverse definition order. Duplicates are dropped. `config.default_transformers` is used only when this list is empty, so any transformer on the blueprint replaces the global ones. `spec/units/view_collection_spec.rb` pins the order for one transformer per view; the reversal within a view is not pinned and may be unintended.
+The `:default` view's transformers form the base layer and run first in definition order. The inclusion graph is then walked depth-first in the order the `include_view` and `include_views` declarations appear. For each reached view, its included views are collected before that view's own transformers, and every view's declarations retain definition order. The requested view's own transformers run last. In the example, included `:v` therefore runs before `:w`'s `W1`, so the requested/outer view has the final word among transformer layers.
+
+A view node is visited once per compiled plan even when the same shared view is reachable through several paths in a diamond or wider graph. Its declarations are therefore not repeated because of path multiplicity. This is node deduplication rather than transformer deduplication: separate `transform` declarations remain separate steps even when they pass the same class or the same instance, and each declaration contributes once to the plan. Swapping sibling inclusion order changes the sibling traversal order in declaration order; a shared node reached from the first branch remains at its first reachable position and is still emitted once.
+
+`ViewCollection#transformers` returns the frozen compiled plan used by rendering. `config.default_transformers` is used only when the complete plan is empty, so any explicit transformer declaration suppresses the global list. The unit specs in `spec/units/view_collection_spec.rb` pin the graph order, duplicate-declaration behavior, and bounded shared-graph plan size; full-render reconciliation lives in `spec/integrations/base_spec.rb`.
 
 ### Invalidation
 
@@ -216,7 +220,7 @@ The `:default` view's transformers run first, in definition order. Then come the
 
 Compiling once keeps per-render work proportional to the fields rendered. Without the snapshot, every render rebuilds each view's field list (defaults, included views, exclusions, sorting).
 
-Transformers follow the same inheritance as fields, so a transformer on the default view applies to every view, as a default field does, instead of being replaced by a view's own transformers. Default-first ordering is meant to give the named view the last word; with `include_view`, included views' transformers run after the including view's, so that holds only for views without inclusions.
+Transformers follow the same inheritance as fields, so a transformer on the default view applies to every view, as a default field does, instead of being replaced by a view's own transformers. The compiled order layers the default declarations first, then depth-first included declarations, then the requested view's own declarations; the requested view therefore runs after its included transformer layers. Shared view nodes are unique within a plan, while distinct transformer declarations are preserved.
 
 ## Extensions and Configuration
 

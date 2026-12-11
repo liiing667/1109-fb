@@ -943,7 +943,7 @@ end
 
 Both the `normal` and `extended` views have `DefaultTransformer` and `ViewTransformer` applied.
 
-Transformers are executed in a top-down order, so `DefaultTransformer` will be executed first, followed by `ViewTransformer`.
+Each `transform` call is a separate declaration, so the same transformer class or instance can be declared more than once and every declaration contributes to the compiled plan. For an included graph, Blueprinter walks the declared `include_view` and `include_views` order depth-first; a shared view reached through several paths is visited once, while distinct transformer declarations are preserved. The `:default` transformers run first in definition order, then included-view transformers in nested declaration order, and finally the rendered view's own transformers. In the example above, `DefaultTransformer` runs before `ViewTransformer` for both `:normal` and `:extended`.
 
 #### Global Transforms
 

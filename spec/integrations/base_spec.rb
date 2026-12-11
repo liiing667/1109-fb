@@ -844,3 +844,173 @@ describe '::Base' do
     end
   end
 end
+
+describe 'Transformer composition across shared views' do
+  let(:append_transformer) do
+    Class.new(Blueprinter::Transformer) do
+      def initialize(key, suffix, events, label)
+        @key = key
+        @suffix = suffix
+        @events = events
+        @label = label
+      end
+
+      def transform(hash, _object, _options)
+        @events << @label
+        hash[@key] = "#{hash[@key]}#{@suffix}"
+      end
+    end
+  end
+
+  let(:object) do
+    OpenStruct.new(id: 1, remark: 'note', release_name: 'release', label: 'base')
+  end
+
+  it 'accounts for every declaration once and preserves nested execution order' do
+    events = []
+    transformer = append_transformer
+    common_remark = transformer.new(:remark, '::common', events, 'common-remark')
+    remark_path = transformer.new(:remark, '::remark-path', events, 'remark-path')
+    release_path = transformer.new(:release_name, '::release-path', events, 'release-path')
+    dashboard_remark = transformer.new(:remark, '::dashboard', events, 'dashboard-remark')
+    swapped_dashboard = transformer.new(:remark, '::dashboard-swapped', events, 'dashboard-swapped')
+
+    blueprint = Class.new(Blueprinter::Base) do
+      identifier :id
+      fields :remark, :release_name
+
+      view :common do
+        transform common_remark
+      end
+
+      view :remark_path do
+        include_view :common
+        transform remark_path
+      end
+
+      view :release_path do
+        include_view :common
+        transform release_path
+      end
+
+      view :dashboard do
+        include_views :remark_path, :release_path
+        transform dashboard_remark
+      end
+
+      view :dashboard_swapped do
+        include_views :release_path, :remark_path
+        transform swapped_dashboard
+      end
+    end
+
+    expected_dashboard = {
+      id: 1,
+      remark: 'note::common::remark-path::dashboard',
+      release_name: 'release::release-path'
+    }
+
+    first_response = blueprint.render_as_hash(object, view: :dashboard)
+    expect(events).to eq([
+      'common-remark', 'remark-path', 'release-path', 'dashboard-remark'
+    ])
+    expect(first_response).to eq(expected_dashboard)
+
+    events.clear
+    swapped_response = blueprint.render_as_hash(object, view: :dashboard_swapped)
+    expect(events).to eq([
+      'common-remark', 'release-path', 'remark-path', 'dashboard-swapped'
+    ])
+    expect(swapped_response).to eq({
+      id: 1,
+      remark: 'note::common::remark-path::dashboard-swapped',
+      release_name: 'release::release-path'
+    })
+
+    # The first response is an independent hash and is not mutated by rendering another view.
+    expect(first_response).to eq(expected_dashboard)
+
+    events.clear
+    repeated_response = blueprint.render_as_hash(object, view: :dashboard)
+    expect(events).to eq([
+      'common-remark', 'remark-path', 'release-path', 'dashboard-remark'
+    ])
+    expect(repeated_response).to eq(expected_dashboard)
+    expect(repeated_response).not_to equal(first_response)
+  end
+
+  it 'runs independent declarations that use the same transformer class' do
+    recorder = Class.new(Blueprinter::Transformer) do
+      @call_count = 0
+
+      def self.call_count
+        @call_count
+      end
+
+      def transform(hash, _object, _options)
+        self.class.instance_variable_set(:@call_count, self.class.call_count + 1)
+        hash[:declaration_calls] = self.class.call_count
+      end
+    end
+
+    blueprint = Class.new(Blueprinter::Base) do
+      identifier :id
+
+      view :remark_notes do
+        transform recorder
+      end
+
+      view :release_names do
+        transform recorder
+      end
+
+      view :catalog do
+        include_view :remark_notes
+        include_view :release_names
+      end
+    end
+
+    result = blueprint.render_as_hash(OpenStruct.new(id: 1), view: :catalog)
+
+    expect(recorder.call_count).to eq(2)
+    expect(result[:declaration_calls]).to eq(2)
+  end
+
+  it 'does not repeat a shared source in a wide inclusion graph' do
+    events = []
+    transformer = append_transformer
+    shared_transformer = transformer.new(:label, '::shared', events, 'shared')
+    branch_transformers = 120.times.map do |index|
+      transformer.new(:label, "::branch_#{index}", events, "branch_#{index}")
+    end
+    branch_names = (0...120).map { |index| :"branch_#{index}" }
+
+    blueprint = Class.new(Blueprinter::Base) do
+      identifier :id
+      field :label
+
+      view :shared do
+        transform shared_transformer
+      end
+
+      120.times do |index|
+        view :"branch_#{index}" do
+          include_view :shared
+          transform branch_transformers[index]
+        end
+      end
+
+      view :root do
+        include_views(*branch_names)
+      end
+    end
+
+    result = blueprint.render_as_hash(OpenStruct.new(id: 1, label: 'base'), view: :root)
+
+    expect(events).to eq(['shared', *(0...120).map { |index| "branch_#{index}" }])
+    expect(events.count('shared')).to eq(1)
+    expect(result[:label]).to eq([
+      'base', '::shared', *branch_transformers.map { |transformer_instance| transformer_instance.instance_variable_get(:@suffix) }
+    ].join)
+  end
+end
