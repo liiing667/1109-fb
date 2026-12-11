@@ -140,6 +140,11 @@ The `has_ancestry` method supports the following options:
                            :array               {1,2,3}, root nodes ancestry={} (PostgreSQL only)
     :orphan_strategy       How to handle children of a destroyed node:
                            :destroy   All children are destroyed as well (default)
+                                      The destroy is atomic: if any record in the subtree
+                                      refuses to be destroyed (e.g. a `before_destroy`
+                                      callback throws `:abort`), everything is rolled back
+                                      and Ancestry::DestroyAborted is raised. The blocking
+                                      record is available as `error.record`.
                            :rootify   The children of the destroyed node become root nodes
                            :restrict  An AncestryException is raised if any children exist
                            :adopt     The orphan subtree is added to the parent of the deleted node
@@ -179,6 +184,22 @@ The `has_ancestry` method supports the following options:
                                   This strategy is available only for PostgreSql implementations
 
 Legacy configuration using `acts_as_tree` is still available. Ancestry defers to `acts_as_tree` if that gem is installed.
+
+# Checking whether a subtree can be destroyed
+
+Before taking down a whole branch you can probe every record in it:
+
+    node.subtree_destroyable?   # => true/false
+    node.destroy_blockers       # => [records that refuse to be destroyed]
+
+The probe runs each record's own destroy callbacks (deepest records first,
+just like a real destroy) inside a transaction that is always rolled back,
+so the tree is left untouched and the current navigation keeps working.
+
+The actual destroy does not rely on an earlier check: it re-examines the
+subtree inside its own transaction. A record that is moved into the branch
+(or becomes protected) after the pre-check still blocks the destroy instead
+of being left behind as an orphan without a parent.
 
 # (Named) Scopes
 

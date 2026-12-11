@@ -338,9 +338,16 @@ module Ancestry
     def self._apply_orphan_strategy_destroy(record)
       return if record.ancestry_callbacks_disabled? || record.new_record?
 
+      # Destroy the whole subtree inside the record's destroy transaction.
+      # If a descendant refuses to be destroyed (e.g. a before_destroy
+      # callback threw :abort), raise so the transaction rolls back and the
+      # record is not deleted either. This keeps protected records from
+      # being left behind as orphans of a deleted parent.
       record.send(:unscoped_descendants).ordered_by_ancestry.reverse_order.each do |descendant|
         descendant.without_ancestry_callbacks do
-          descendant.destroy
+          unless descendant.destroy
+            raise Ancestry::DestroyAborted, descendant
+          end
         end
       end
     end

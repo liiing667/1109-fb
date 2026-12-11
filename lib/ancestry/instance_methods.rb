@@ -80,6 +80,42 @@ module Ancestry
       defined?(@disable_ancestry_callbacks) && @disable_ancestry_callbacks
     end
 
+    # Pre-check whether this node's whole subtree can be destroyed.
+    #
+    # Every record in the subtree (this node included) is probed with its own
+    # destroy callbacks, deepest records first - the same order a real destroy
+    # uses. The probe runs inside a transaction that is always rolled back, so
+    # the tree is left untouched.
+    #
+    # Returns the records whose destruction would be aborted (e.g. by a
+    # before_destroy callback throwing :abort). An empty array means the
+    # subtree can be destroyed safely. Note the actual destroy re-checks the
+    # subtree inside its own transaction, so a record that is moved into the
+    # branch (or becomes protected) after this check still blocks the destroy
+    # instead of being left behind as an orphan.
+    def destroy_blockers
+      blockers = []
+      self.class.ancestry_base_class.transaction(requires_new: true) do
+        subtree.reverse_order.each do |node|
+          node.without_ancestry_callbacks do
+            begin
+              blockers << node unless node.destroy
+            rescue ActiveRecord::ReadOnlyRecord
+              blockers << node
+            end
+          end
+        end
+        raise ActiveRecord::Rollback
+      end
+      blockers
+    end
+
+    # Whether this node and all of its descendants can be destroyed.
+    # See #destroy_blockers for the records that would block the destroy.
+    def subtree_destroyable?
+      destroy_blockers.empty?
+    end
+
     private
 
     # works with after save context (hence before_last_save)

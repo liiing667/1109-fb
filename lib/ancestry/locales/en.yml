@@ -13,4 +13,5 @@ en:
 
     exclude_self: "%{class_name} cannot be a descendant of itself."
     cannot_delete_descendants: "Cannot delete record because it has descendants."
+    destroy_aborted: "Cannot delete record because %{class_name} with id %{id} could not be destroyed."
     no_child_for_new_record: "No child ancestry for new record. Save record before performing tree operations."
