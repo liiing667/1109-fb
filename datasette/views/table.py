@@ -2652,6 +2652,30 @@ async def table_view_data(
     )
     # Copy of params so we can mutate them later:
     from_sql_params = dict(**params)
+    # Facet queries need the filter scope before pagination cursors append
+    # clauses below. Keep the request-filter clause columns so a multi-value
+    # facet can exclude only its own dimension while retaining other facets,
+    # search, _where and row-key filters.
+    facet_filter_clauses = list(where_clauses)
+    facet_request_columns = list(getattr(filters, "built_columns", []))
+
+    def facet_scope_builder(column):
+        kept_clauses = [
+            clause
+            for index, clause in enumerate(facet_filter_clauses)
+            if not (
+                index < len(facet_request_columns)
+                and facet_request_columns[index] == column
+            )
+        ]
+        scope_where = (
+            " where " + " and ".join(kept_clauses) if kept_clauses else ""
+        )
+        scope_sql = (
+            f"select {select_all_columns} from "
+            f"{escape_sqlite(table_name)}{scope_where}"
+        )
+        return scope_sql, dict(from_sql_params)
     # The filter where clause before any pagination clauses are added
     filter_where_sql = " and ".join(where_clauses)
 
@@ -2912,6 +2936,7 @@ async def table_view_data(
         extra_registry=table_extra_registry,
         display_columns_and_rows=display_columns_and_rows,
         run_sequential=run_sequential,
+        facet_scope_builder=facet_scope_builder,
     )
 
     data = {

@@ -540,6 +540,7 @@ class Filters:
         no_affinity_columns = no_affinity_columns or ()
         sql_bits = []
         params = {}
+        built_columns = []
         i = 0
         for column, lookup, value in self.selections():
             filter = self._filters_by_key.get(lookup, None)
@@ -551,6 +552,7 @@ class Filters:
                     )
                 sql_bit, param = where_clause(table, column, value, i)
                 sql_bits.append(sql_bit)
+                built_columns.append(column)
                 if param is not None:
                     if not isinstance(param, list):
                         param = [param]
@@ -558,4 +560,5 @@ class Filters:
                         param_id = f"p{i}"
                         params[param_id] = individual_param
                         i += 1
+        self.built_columns = built_columns
         return sql_bits, params

@@ -57,6 +57,9 @@ class TableExtraContext:
     scope: ExtraScope = ExtraScope.TABLE
     # {column: other_table} for foreign keys to tables with no label column
     foreign_key_links: dict[str, str] = field(default_factory=dict)
+    # Optional per-column builder for facet queries that need to ignore that
+    # facet's own multi-value filter while retaining all other filters.
+    facet_scope_builder: object = None
 
 
 @dataclass(frozen=True)
@@ -194,6 +197,7 @@ class FacetInstancesProvider(Provider):
                     table=context.table_name,
                     table_config=context.table_metadata,
                     row_count=count,
+                    scope_builder=context.facet_scope_builder,
                 )
             )
         return facet_instances

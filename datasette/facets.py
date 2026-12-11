@@ -15,6 +15,77 @@ from datasette.utils import (
 SUGGEST_TOTAL_TIME_LIMIT_MULTIPLE = 10
 
 
+def _parse_in_filter_values(value):
+    """Parse the values in a ``column__in`` query argument.
+
+    The filter itself accepts either a comma-separated list or a JSON array.
+    Facet navigation needs to rewrite one value inside that same argument, so
+    keep the parsing rules aligned with ``InFilter``.
+    """
+    text = str(value)
+    if text.startswith("["):
+        try:
+            parsed = json.loads(text)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, list):
+            return parsed
+    return [item.strip() for item in text.split(",")]
+
+
+def _encode_in_filter_values(values, original_value):
+    if (
+        str(original_value).startswith("[")
+        or any(value is None for value in values)
+        or any(isinstance(value, str) and "," in value for value in values)
+    ):
+        return json.dumps(values, ensure_ascii=False, separators=(",", ":"))
+    return ",".join(str(value) for value in values)
+
+
+def facet_canonical_filter_key(column):
+    # Arguments whose names begin with "_" are not treated as ordinary table
+    # filters unless they contain a "__" lookup suffix.
+    return f"{column}__exact" if column.startswith("_") else column
+
+
+def facet_filter_key_matches(key, column):
+    if column.startswith("_"):
+        return key.startswith(f"{column}__")
+    return key == column or key.startswith(f"{column}__")
+
+
+def _facet_selection_tokens(query_pairs, column):
+    """Return the positive values selected for one facet column.
+
+    A value of ``None`` represents a SQL NULL selected through ``__isnull`` or
+    a JSON ``null`` inside ``__in``.
+    """
+    tokens = []
+    null_selected = False
+    canonical_key = facet_canonical_filter_key(column)
+    exact_keys = {canonical_key, f"{column}__exact"}
+    for key, value in query_pairs:
+        if key in exact_keys:
+            tokens.append(("value", str(value)))
+        elif key == f"{column}__in":
+            for item in _parse_in_filter_values(value):
+                if item is None:
+                    null_selected = True
+                    tokens.append(("null", None))
+                else:
+                    tokens.append(("value", str(item)))
+        elif key == f"{column}__isnull":
+            null_selected = True
+            tokens.append(("null", None))
+    return tokens, null_selected
+
+
+def facet_selection_is_multi_value(query_pairs, column):
+    tokens, _ = _facet_selection_tokens(query_pairs, column)
+    return len({(kind, value) for kind, value in tokens}) > 1
+
+
 def start_suggest_deadline(ds, facet_instances):
     """
     Start the clock on the total time allowed for suggesting facets for a
@@ -102,6 +173,7 @@ class Facet:
         params=None,
         table_config=None,
         row_count=None,
+        scope_builder=None,
     ):
         assert table or sql, "Must provide either table= or sql="
         self.ds = ds
@@ -114,6 +186,10 @@ class Facet:
         self.table_config = table_config
         # row_count can be None, in which case we calculate it ourselves:
         self.row_count = row_count
+        # Optional callable(column) -> (sql, params) which builds the base
+        # query with the filters belonging to that facet's own column removed.
+        # The table view supplies this for multi-value facet navigation.
+        self.scope_builder = scope_builder
 
     # The facet time limit settings can shorten sql_time_limit_ms, but a
     # facet query never runs for longer than a regular query
@@ -166,6 +242,11 @@ class Facet:
             else:
                 facet_size = table_facet_size
         return min(facet_size, max_returned_rows)
+
+    def facet_base_query(self, column):
+        if self.scope_builder is not None:
+            return self.scope_builder(column)
+        return self.sql, self.params
 
     async def suggest(self):
         return []
@@ -269,18 +350,37 @@ class ColumnFacet(Facet):
             config = source_and_config["config"]
             source = source_and_config["source"]
             column = config.get("column") or config["simple"]
+            multi_value_selection = facet_selection_is_multi_value(
+                qs_pairs, column
+            )
+            if multi_value_selection:
+                # A multi-value condition on this same facet must not narrow
+                # the facet's own candidate list. Counts still include every
+                # filter from the other facets and dimensions.
+                base_sql, base_params = self.facet_base_query(column)
+                include_null_bucket = True
+            else:
+                base_sql, base_params = self.sql, self.params
+                include_null_bucket = False
             facet_sql = """
                 select {col} as value, count(*) as count from (
                     {sql}
                 )
-                where {col} is not null
+                {null_filter}
                 group by {col} order by count desc, value limit {limit}
-            """.format(col=escape_sqlite(column), sql=self.sql, limit=facet_size + 1)
+            """.format(
+                col=escape_sqlite(column),
+                sql=base_sql,
+                null_filter=""
+                if include_null_bucket
+                else f"where {escape_sqlite(column)} is not null",
+                limit=facet_size + 1,
+            )
             try:
                 facet_rows_results = await self.ds.execute(
                     self.database,
                     facet_sql,
-                    self.params,
+                    base_params,
                     truncate=False,
                     custom_time_limit=self.time_limit_ms,
                 )
@@ -306,28 +406,34 @@ class ColumnFacet(Facet):
                     )
                 else:
                     expanded = {}
+                selection_tokens, null_selected = _facet_selection_tokens(
+                    qs_pairs, column
+                )
+                selected_values = {
+                    value for kind, value in selection_tokens if kind == "value"
+                }
                 for row in facet_rows:
-                    column_qs = column
-                    if column.startswith("_"):
-                        column_qs = f"{column}__exact"
-                    selected_args = {
-                        key: str(row["value"])
-                        for key in (column_qs, f"{column}__exact")
-                        if (key, str(row["value"])) in qs_pairs
-                    }
-                    selected = bool(selected_args)
+                    row_value = row["value"]
+                    selected = (
+                        row_value is None and null_selected
+                    ) or (
+                        row_value is not None
+                        and str(row_value) in selected_values
+                    )
                     if selected:
-                        toggle_path = self.ds.urls.modify(
-                            self.request, remove=[*selected_args.items(), "_next"]
+                        toggle_path = self._selected_value_toggle_path(
+                            column, row_value, qs_pairs
                         )
                     else:
-                        toggle_path = self.ds.urls.modify(
-                            self.request, add={column_qs: row["value"]}, remove="_next"
+                        toggle_path = self._unselected_value_toggle_path(
+                            column, row_value, qs_pairs
                         )
                     facet_results_values.append(
                         {
-                            "value": row["value"],
-                            "label": expanded.get((column, row["value"]), row["value"]),
+                            "value": row_value,
+                            "label": self._facet_label(
+                                column, row_value, expanded
+                            ),
                             "count": row["count"],
                             "toggle_url": self.ds.absolute_url(
                                 self.request, toggle_path
@@ -339,6 +445,73 @@ class ColumnFacet(Facet):
                 facets_timed_out.append(column)
 
         return facet_results, facets_timed_out
+
+    def _facet_label(self, column, value, expanded):
+        if value is None:
+            return None
+        return expanded.get((column, value), value)
+
+    def _selected_value_toggle_path(self, column, value, query_pairs):
+        """Remove one selected value from a facet's current selection."""
+        canonical_key = facet_canonical_filter_key(column)
+        remove = ["_next"]
+        add = None
+
+        if value is None:
+            for key, query_value in query_pairs:
+                if key == f"{column}__isnull":
+                    remove.append((key, query_value))
+            for key, raw_value in query_pairs:
+                if key != f"{column}__in":
+                    continue
+                items = _parse_in_filter_values(raw_value)
+                if not any(item is None for item in items):
+                    continue
+                remaining = [item for item in items if item is not None]
+                remove.append((key, raw_value))
+                if remaining:
+                    add = {key: _encode_in_filter_values(remaining, raw_value)}
+        else:
+            value_text = str(value)
+            for key, query_value in query_pairs:
+                if key in {canonical_key, f"{column}__exact"} and str(
+                    query_value
+                ) == value_text:
+                    remove.append((key, query_value))
+
+            for key, raw_value in query_pairs:
+                if key != f"{column}__in":
+                    continue
+                items = _parse_in_filter_values(raw_value)
+                if not any(
+                    item is not None and str(item) == value_text for item in items
+                ):
+                    continue
+                remaining = [
+                    item
+                    for item in items
+                    if not (item is not None and str(item) == value_text)
+                ]
+                remove.append((key, raw_value))
+                if remaining:
+                    add = {key: _encode_in_filter_values(remaining, raw_value)}
+
+        return self.ds.urls.modify(self.request, remove=remove, add=add)
+
+    def _unselected_value_toggle_path(self, column, value, query_pairs):
+        """Switch this facet to one candidate while preserving other facets."""
+        remove = ["_next"]
+        removed_keys = set()
+        for key, _ in query_pairs:
+            if facet_filter_key_matches(key, column) and key not in removed_keys:
+                remove.append(key)
+                removed_keys.add(key)
+
+        if value is None:
+            add = {f"{column}__isnull": "1"}
+        else:
+            add = {facet_canonical_filter_key(column): str(value)}
+        return self.ds.urls.modify(self.request, remove=remove, add=add)
 
 
 class ArrayFacet(Facet):
