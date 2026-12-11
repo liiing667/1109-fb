@@ -1,5 +1,11 @@
 A brief list of new features and changes introduced with the specified version.
 
+### Unreleased
+* Isolate nested organizer and reducer contexts with hierarchical scopes so sub-process writes and aliases no longer leak into sibling branches
+* Keep explicitly `false` context values when using `Context#fetch` instead of treating them as missing and substituting the default
+* Preserve a parent context's accumulated results when a sub-process fails; only successful sub-process results are merged back
+* Read shared parent data from child scopes through the context chain without copying large payloads
+
 ### 0.21.0
 * [Add skip_all_remaining!](https://github.com/adomokos/light-service/pull/279)
 * [Fix skip_all_remaining! message preservation](https://github.com/adomokos/light-service/pull/280)

@@ -10,7 +10,9 @@ module LightService
           Array(steps).each do |step|
             break unless condition_block.call(ctx)
 
-            ctx = organizer.with(ctx).reduce([step])
+            scope = LightService::Context.make_scope(ctx)
+            scope = organizer.with(scope).reduce([step])
+            ctx = ctx.merge_scope!(scope)
             break if ctx.stop_processing?
           end
 

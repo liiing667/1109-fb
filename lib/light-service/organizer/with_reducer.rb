@@ -10,7 +10,7 @@ module LightService
 
       def with(data = {})
         @context = LightService::Context.make(data)
-        @context.organized_by = organizer
+        @context.organized_by ||= organizer
         self
       end
 
@@ -58,11 +58,24 @@ module LightService
       private
 
       def invoke_action(current_context, action)
-        if action.respond_to?(:call)
+        if nested_organizer?(action)
+          invoke_nested_organizer(current_context, action)
+        elsif action.respond_to?(:call)
           action.call(current_context)
         else
           action.execute(current_context)
         end
+      end
+
+      def invoke_nested_organizer(current_context, organizer)
+        scope = LightService::Context.make_scope(current_context)
+        organizer.call(scope)
+        current_context.merge_scope!(scope)
+      end
+
+      def nested_organizer?(action)
+        (action.is_a?(Class) || action.is_a?(Module)) &&
+          action.respond_to?(:call) && !action.respond_to?(:execute)
       end
 
       def reversable_actions(actions)
