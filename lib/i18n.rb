@@ -377,12 +377,36 @@ module I18n
       if tmp_locale == nil
         yield
       else
-        current_locale = self.locale
-        self.locale = tmp_locale
-        begin
-          yield
-        ensure
-          self.locale = current_locale
+        current_config = config
+
+        if current_config.respond_to?(:with)
+          # Replace the configuration instead of mutating it in place.  Fiber
+          # storage is inherited by child fibers, so mutating a shared config
+          # would make concurrent fibers observe this block's locale.  A frozen
+          # replacement keeps the block's configuration safe should it itself be
+          # inherited by a fiber created inside the block.
+          next_config = current_config.with(locale: tmp_locale)
+          if next_config.respond_to?(:set!)
+            next_config.set!
+          else
+            I18n.config = next_config
+          end
+
+          begin
+            yield
+          ensure
+            I18n.config = current_config
+          end
+        else
+          # Support configuration objects that only implement the classic
+          # locale accessors.
+          current_locale = self.locale
+          self.locale = tmp_locale
+          begin
+            yield
+          ensure
+            self.locale = current_locale
+          end
         end
       end
     end

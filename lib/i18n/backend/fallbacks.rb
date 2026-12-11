@@ -74,19 +74,21 @@ module I18n
 
       def resolve_entry(locale, object, subject, options = EMPTY_HASH)
         return subject if options[:resolve] == false
+        original_locale = options[:fallback_original_locale] || locale
         result = catch(:exception) do
           options.delete(:fallback_in_progress) if options.key?(:fallback_in_progress)
 
           case subject
           when Symbol
             I18n.translate(subject, **options.merge(
-              :locale => options[:fallback_original_locale],
+              :locale => original_locale,
               :throw => true,
               :skip_interpolation => true
             ))
           when Proc
             date_or_time = options.delete(:object) || object
-            resolve_entry(options[:fallback_original_locale], object, subject.call(date_or_time, **options))
+            result = I18n.with_locale(original_locale) { subject.call(date_or_time, **options) }
+            resolve_entry(original_locale, object, result)
           else
             subject
           end

@@ -162,7 +162,11 @@ module I18n
               )
             when Proc
               date_or_time = options.delete(:object) || object
-              resolve(locale, object, subject.call(date_or_time, **options))
+              # Dynamic translations may perform further lookups.  Run them in
+              # the locale they were translated for, and restore the previous
+              # configuration even if the proc raises.
+              result = I18n.with_locale(locale) { subject.call(date_or_time, **options) }
+              resolve(locale, object, result)
             else
               subject
             end
