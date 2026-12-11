@@ -210,3 +210,108 @@ class SpacewalkRecord(models.Model):
 
     astronaut = models.CharField(max_length=100)
     duration = models.DurationField()
+
+
+class ExhibitionMode(models.Model):
+    """A presentation channel for an exhibition stand, e.g. ``booth``."""
+
+    code = models.SlugField(max_length=64, unique=True)
+    name = models.CharField(max_length=100)
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ["code"]
+
+    def __str__(self):
+        return self.name
+
+
+class Series(models.Model):
+    """A stable series identity that can publish several revisions."""
+
+    mode = models.ForeignKey(
+        ExhibitionMode, related_name="series", on_delete=models.CASCADE
+    )
+    code = models.SlugField(max_length=64)
+    name = models.CharField(max_length=200)
+    current_version = models.PositiveIntegerField(default=1)
+    is_enabled = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ["mode__code", "code"]
+        unique_together = [("mode", "code")]
+
+    def __str__(self):
+        return f"{self.name} (v{self.current_version})"
+
+
+class SeriesRevision(models.Model):
+    class State(models.TextChoices):
+        CURRENT = "current", "Current"
+        SUPERSEDED = "superseded", "Superseded"
+        DISABLED = "disabled", "Disabled"
+
+    series = models.ForeignKey(
+        Series, related_name="revisions", on_delete=models.CASCADE
+    )
+    version = models.PositiveIntegerField()
+    name = models.CharField(max_length=200)
+    state = models.CharField(
+        max_length=16, choices=State.choices, default=State.CURRENT
+    )
+    is_current = models.BooleanField(default=True)
+    is_enabled = models.BooleanField(default=True)
+    published_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-version", "id"]
+        unique_together = [("series", "version")]
+        indexes = [
+            models.Index(
+                fields=["series", "is_current", "is_enabled"],
+                name="series_rev_current_idx",
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.series.code}#{self.version}"
+
+
+class SeriesSubmission(models.Model):
+    class CandidateStatus(models.TextChoices):
+        CURRENT = "current", "Current candidate"
+        DISPLAYED_REVISION = "displayed_revision", "Displayed revision reconciled"
+
+    mode = models.ForeignKey(
+        ExhibitionMode, related_name="submissions", on_delete=models.PROTECT
+    )
+    series = models.ForeignKey(
+        Series, related_name="submissions", on_delete=models.PROTECT
+    )
+    submitted_revision = models.ForeignKey(
+        SeriesRevision,
+        related_name="submitted_as",
+        null=True,
+        on_delete=models.SET_NULL,
+    )
+    processed_revision = models.ForeignKey(
+        SeriesRevision,
+        related_name="processed_as",
+        null=True,
+        on_delete=models.SET_NULL,
+    )
+    candidate_token = models.CharField(max_length=64, blank=True, default="")
+    candidate_status = models.CharField(
+        max_length=32,
+        choices=CandidateStatus.choices,
+        default=CandidateStatus.CURRENT,
+    )
+    note = models.CharField(max_length=200, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+
+    def __str__(self):
+        version = self.processed_revision.version if self.processed_revision_id else "?"
+        return f"{self.mode.code}/{self.series.code} v{version}"

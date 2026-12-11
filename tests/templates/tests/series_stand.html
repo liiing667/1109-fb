@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>{{ mode.name }} series stand</title>
+  </head>
+  <body>
+    <h1>{{ mode.name }} series</h1>
+    <form method="post" action="{% url 'series-submit' mode.code %}">
+      {{ form }}
+      <button type="submit">Save series</button>
+    </form>
+  </body>
+</html>
