@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Callable, Iterable, Iterator
+from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Awaitable, Callable, Iterable, Iterator
 from functools import partial
 from typing import TYPE_CHECKING, Any, Union
 
@@ -10,7 +10,7 @@ from litestar.enums import MediaType
 from litestar.response.base import ASGIResponse, Response
 from litestar.types.helper_types import StreamType
 from litestar.utils.helpers import get_enum_string_value
-from litestar.utils.sync import AsyncIteratorWrapper
+from litestar.utils.sync import AsyncIteratorWrapper, sync_to_thread
 
 if TYPE_CHECKING:
     from litestar.background_tasks import BackgroundTask, BackgroundTasks
@@ -69,9 +69,15 @@ class ASGIStreamingResponse(ASGIResponse):
             media_type=media_type,
             status_code=status_code,
         )
-        self.iterator: AsyncIterable[str | bytes] | AsyncGenerator[str | bytes, None] = (
-            iterator if isinstance(iterator, (AsyncIterable, AsyncIterator)) else AsyncIteratorWrapper(iterator)
-        )
+        self.iterator: AsyncIterable[str | bytes] | AsyncGenerator[str | bytes, None]
+        if isinstance(iterator, AsyncIterator):
+            self.iterator = iterator
+        elif isinstance(iterator, AsyncIterable):
+            # Keep the iterator returned by ``__aiter__`` so it can be closed when streaming ends
+            # early. Iterating the iterable directly would hide that object from us.
+            self.iterator = iterator.__aiter__()
+        else:
+            self.iterator = AsyncIteratorWrapper(iterator)
 
     async def _listen_for_disconnect(self, cancel_scope: CancelScope, receive: Receive) -> None:
         """Listen for a cancellation message, and if received - call cancel on the cancel scope.
@@ -101,15 +107,45 @@ class ASGIStreamingResponse(ASGIResponse):
         Returns:
             None
         """
-        async for chunk in self.iterator:
-            stream_event: HTTPResponseBodyEvent = {
-                "type": "http.response.body",
-                "body": chunk if isinstance(chunk, bytes) else chunk.encode(self.encoding),
-                "more_body": True,
-            }
-            await send(stream_event)
-        terminus_event: HTTPResponseBodyEvent = {"type": "http.response.body", "body": b"", "more_body": False}
-        await send(terminus_event)
+        try:
+            async for chunk in self.iterator:
+                stream_event: HTTPResponseBodyEvent = {
+                    "type": "http.response.body",
+                    "body": chunk if isinstance(chunk, bytes) else chunk.encode(self.encoding),
+                    "more_body": True,
+                }
+                await send(stream_event)
+        except BaseException:
+            await self._close_iterator()
+            raise
+        else:
+            # Finalise the iterator (and with it any database transaction it owns) before
+            # signalling the end of the response body.
+            await self._close_iterator()
+            terminus_event: HTTPResponseBodyEvent = {"type": "http.response.body", "body": b"", "more_body": False}
+            await send(terminus_event)
+
+    async def _close_iterator(self) -> None:
+        """Close the iterator so its cleanup runs without waiting for garbage collection.
+
+        The streaming task can be cancelled while it is suspended in ``send()``, leaving the
+        iterator suspended at a ``yield``. In that state an asynchronous generator's ``finally``
+        blocks are not executed until the generator is explicitly closed, which may not happen
+        for a long time and keeps database transactions and their pooled connections open.
+        """
+        iterator = self.iterator
+        aclose = getattr(iterator, "aclose", None)
+        if aclose is not None:
+            # Closing the iterator must still happen when the surrounding task group has been
+            # cancelled due to a client disconnect.
+            with CancelScope(shield=True):
+                await aclose()
+            return
+
+        close = getattr(iterator, "close", None)
+        if close is not None:
+            with CancelScope(shield=True):
+                await sync_to_thread(close)
 
     async def send_body(self, send: Send, receive: Receive) -> None:
         """Emit a stream of events correlating with the response body.
@@ -123,8 +159,17 @@ class ASGIStreamingResponse(ASGIResponse):
         """
 
         async with create_task_group() as task_group:
-            task_group.start_soon(partial(self._stream, send))
-            await self._listen_for_disconnect(cancel_scope=task_group.cancel_scope, receive=receive)
+            async def run_and_cancel(func: Callable[[], Awaitable[None]]) -> None:
+                # Whichever side finishes first ends the other: a fully consumed stream must not
+                # leave the disconnect listener waiting forever, and a disconnect must stop the
+                # producer immediately.
+                await func()
+                task_group.cancel_scope.cancel()
+
+            task_group.start_soon(run_and_cancel, partial(self._stream, send))
+            await run_and_cancel(
+                partial(self._listen_for_disconnect, cancel_scope=task_group.cancel_scope, receive=receive)
+            )
 
 
 class Stream(Response[StreamType[Union[str, bytes]]]):

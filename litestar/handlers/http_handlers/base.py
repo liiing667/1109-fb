@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import AsyncExitStack
 from enum import Enum
 from typing import TYPE_CHECKING, AnyStr, TypedDict, cast
 
@@ -67,6 +68,7 @@ if TYPE_CHECKING:
     from litestar.background_tasks import BackgroundTask, BackgroundTasks
     from litestar.config.response_cache import CACHE_FOREVER
     from litestar.datastructures.cookie import Cookie
+    from litestar.di import DIContext
     from litestar.dto import AbstractDTO
     from litestar.openapi.datastructures import ResponseSpec
     from litestar.openapi.spec import SecurityRequirement
@@ -678,12 +680,17 @@ class HTTPRouteHandler(BaseRouteHandler):
             await self.authorize_connection(connection=connection)
 
         try:
-            response = await self._get_response_for_request(request=connection)
+            # Keep the handler's dependency context open until the response has been sent. A
+            # streaming response is consumed in ``await response(...)``, after the handler has
+            # returned, so closing the context here would tear down its dependencies before the
+            # first body chunk is produced.
+            async with AsyncExitStack() as exit_stack:
+                response = await self._get_response_for_request(request=connection, exit_stack=exit_stack)
 
-            await response(connection.scope, connection.receive, connection.send)
+                await response(connection.scope, connection.receive, connection.send)
 
-            if after_response_handler := self.after_response:
-                await after_response_handler(connection)
+                if after_response_handler := self.after_response:
+                    await after_response_handler(connection)
         finally:
             if (form_data := ScopeState.from_scope(connection.scope).form) is not Empty:
                 await FormMultiDict.from_form_data(form_data).close()
@@ -691,6 +698,8 @@ class HTTPRouteHandler(BaseRouteHandler):
     async def _get_response_for_request(
         self,
         request: Request[Any, Any, Any],
+        *,
+        exit_stack: AsyncExitStack | None = None,
     ) -> ASGIApp:
         """Return a response for the request.
 
@@ -700,6 +709,9 @@ class HTTPRouteHandler(BaseRouteHandler):
 
         Args:
             request: The Request instance
+            exit_stack: A stack to which resources that must outlive the handler call are added.
+                The handler's dependency context is entered into it, so it stays open while the
+                response body is produced.
 
         Returns:
             An instance of Response or a compatible ASGIApp or a subclass of it
@@ -707,11 +719,13 @@ class HTTPRouteHandler(BaseRouteHandler):
         if self.cache and (response := await self._get_cached_response(request=request)):
             return response
 
-        return await self._call_handler_function(request=request)
+        return await self._call_handler_function(request=request, exit_stack=exit_stack)
 
     async def _call_handler_function(
         self,
         request: Request,
+        *,
+        exit_stack: AsyncExitStack | None = None,
     ) -> ASGIApp:
         """Call the before request handlers, retrieve any data required for the route handler, and call the route
         handler's ``to_response`` method.
@@ -740,10 +754,18 @@ class HTTPRouteHandler(BaseRouteHandler):
             response_data = self.fn(**kwargs) if self.has_sync_callable else await self.fn(**kwargs)
             return await self.to_response(data=response_data, request=request)
 
-        async with self._create_di_handler_context(request, seeds) as handler_context:
+        async def resolve_and_call(handler_context: DIContext) -> ASGIApp:
             kwargs.update(await handler_context.solve_arguments(setup.target, supplied=kwargs.keys()))
             response_data = self.fn(**kwargs) if self.has_sync_callable else await self.fn(**kwargs)
             return await self.to_response(data=response_data, request=request)
+
+        handler_context = self._create_di_handler_context(request, seeds)
+        if exit_stack is None:
+            async with handler_context:
+                return await resolve_and_call(handler_context)
+
+        await exit_stack.enter_async_context(handler_context)
+        return await resolve_and_call(handler_context)
 
     async def _get_cached_response(self, request: Request) -> ASGIApp | None:
         """Retrieve and un-pickle the cached response, if existing.

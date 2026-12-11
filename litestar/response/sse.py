@@ -92,13 +92,28 @@ class _ServerSentEventIterator(AsyncIteratorWrapper[bytes]):
             raise ValueError from e
 
     async def _async_generator(self) -> AsyncGenerator[bytes, None]:
-        while True:
-            try:
-                yield await sync_to_thread(self._call_next)
-            except ValueError:
-                async for value in self.content_async_iterator:
-                    yield self.ensure_bytes(value, DEFAULT_SEPARATOR)
-                break
+        try:
+            while True:
+                try:
+                    yield await sync_to_thread(self._call_next)
+                except ValueError:
+                    async for value in self.content_async_iterator:
+                        yield self.ensure_bytes(value, DEFAULT_SEPARATOR)
+                    break
+        finally:
+            # The content iterator may own resources (for example a database session). Closing
+            # the event iterator must close it too, even if the client disconnected while the
+            # content generator was suspended at a ``yield``.
+            content = self.content_async_iterator
+            aclose = getattr(content, "aclose", None)
+            if aclose is not None:
+                with anyio.CancelScope(shield=True):
+                    await aclose()
+            else:
+                close = getattr(content, "close", None)
+                if close is not None:
+                    with anyio.CancelScope(shield=True):
+                        await sync_to_thread(close)
 
 
 @dataclass
@@ -178,11 +193,14 @@ class ASGIStreamingSSEResponse(ASGIStreamingResponse):
             tg.start_soon(partial(self._listen_for_disconnect, tg.cancel_scope, receive))
             tg.start_soon(self._ping, send, stop_event)
 
-            async for chunk in self.iterator:
-                data = chunk if isinstance(chunk, bytes) else chunk.encode(self.encoding)
-                await self._send(send, data)
+            try:
+                async for chunk in self.iterator:
+                    data = chunk if isinstance(chunk, bytes) else chunk.encode(self.encoding)
+                    await self._send(send, data)
+            finally:
+                stop_event.set()
+                await self._close_iterator()
 
-            stop_event.set()
             tg.cancel_scope.cancel()
 
         await send({"type": "http.response.body", "body": b"", "more_body": False})

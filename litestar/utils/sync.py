@@ -71,14 +71,29 @@ class AsyncIteratorWrapper(Generic[T]):
             raise ValueError from e
 
     async def _async_generator(self) -> AsyncGenerator[T, None]:
-        while True:
-            try:
-                yield await sync_to_thread(self._call_next)
-            except ValueError:
-                return
+        try:
+            while True:
+                try:
+                    yield await sync_to_thread(self._call_next)
+                except ValueError:
+                    return
+        finally:
+            # Make sure the wrapped iterator is finalised when the consumer stops early, e.g.
+            # because the client disconnected or an error occurred while sending a chunk.
+            close = getattr(self.iterator, "close", None)
+            if close is not None:
+                await sync_to_thread(close)
 
     def __aiter__(self) -> AsyncIteratorWrapper[T]:
         return self
 
     async def __anext__(self) -> T:
         return await self.generator.__anext__()
+
+    async def aclose(self) -> None:
+        """Close the wrapped iterator.
+
+        Closing the asynchronous wrapper finalises the generator, which in turn closes the
+        synchronous iterator it wraps.
+        """
+        await self.generator.aclose()
