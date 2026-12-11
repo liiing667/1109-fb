@@ -7,6 +7,13 @@ and this project adheres to [Break Versioning](https://www.taoensso.com/break-ve
 
 ## [Unreleased]
 
+### Added
+
+- Added `Dry::Transaction::Peripheral::Coordinator` for reconciling asynchronous
+  cleanup/continuation callbacks, duplicate completions, generation-fenced safe
+  retries, cancellation races, real receipt verification, external sequence
+  reconciliation, and bounded terminal-round retention.
+
 
 ## [0.16.0] - 2024-01-17
 
