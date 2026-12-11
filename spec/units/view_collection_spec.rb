@@ -48,14 +48,59 @@ describe 'ViewCollection' do
 
   describe '#inherit' do
     let(:parent_view_collection) { Blueprinter::ViewCollection.new }
+    let(:child_view_collection) { Blueprinter::ViewCollection.new }
 
     before do
       parent_view_collection[:view] << new_field
     end
 
-    it 'should inherit the fields from the parent view collection' do
-      view_collection.inherit(parent_view_collection)
-      expect(view.fields).to include(parent_view_collection[:view].fields)
+    it 'exposes the parent fields dynamically without copying them into its own views' do
+      child_view_collection.inherit(parent_view_collection)
+      expect(child_view_collection.fields_for(:view)).to include(new_field)
+      expect(child_view_collection.views).not_to have_key(:view)
+    end
+
+    it 'picks up fields added to the parent after inheritance' do
+      child_view_collection.inherit(parent_view_collection)
+      child_view_collection.fields_for(:view)
+
+      late_field = MockField.new(:late_field)
+      parent_view_collection[:view] << late_field
+      parent_view_collection.invalidate_cache!
+
+      expect(child_view_collection.fields_for(:view)).to include(new_field, late_field)
+    end
+
+    it 'keeps a same-named field the child replaced when the parent is rebuilt' do
+      # Same output name as the parent's view_field, but a different method/definition owned by the child.
+      replacement = MockField.new(:replaced_method, :view_field)
+      child_view_collection[:view] << replacement
+      child_view_collection.inherit(parent_view_collection)
+
+      parent_view_collection[:view] << MockField.new(:another)
+      parent_view_collection.invalidate_cache!
+
+      field = child_view_collection.fields_for(:view).find { |f| f.name == :view_field }
+      expect(field).to eq(replacement)
+    end
+
+    it 'keeps a field the child explicitly excluded when the parent is rebuilt' do
+      child_view_collection.inherit(parent_view_collection)
+      child_view_collection[:view].exclude_field(:new_field)
+      child_view_collection.invalidate_cache!
+
+      parent_view_collection[:view] << MockField.new(:another)
+      parent_view_collection.invalidate_cache!
+
+      expect(child_view_collection.fields_for(:view).map(&:name)).not_to include(:new_field)
+      expect(child_view_collection.fields_for(:view).map(&:name)).to include(:another)
+    end
+
+    it 'does not mutate the parent when the child declares fields' do
+      child_view_collection.inherit(parent_view_collection)
+      child_view_collection[:default] << view_field
+
+      expect(parent_view_collection.fields_for(:default)).not_to include(view_field)
     end
   end
 
@@ -233,6 +278,75 @@ describe 'ViewCollection' do
       fields_after = view_collection.fields_for(:view)
       expect(fields_after).not_to include(default_field)
       expect(fields_after).to include(view_field)
+    end
+
+    it 'publishes a new frozen snapshot instead of mutating the old one' do
+      snapshot_before = view_collection.current_snapshot
+      expect(snapshot_before).to be_frozen
+
+      view << new_field
+      view_collection.invalidate_cache!
+
+      snapshot_after = view_collection.current_snapshot
+      expect(snapshot_after).not_to equal(snapshot_before)
+      expect(snapshot_after).to be_frozen
+      # The previously published snapshot stays complete and untouched.
+      expect(snapshot_before[:fields][:view]).not_to include(new_field)
+      expect(snapshot_after[:fields][:view]).to include(new_field)
+    end
+
+    it 'bumps the generation on each invalidation' do
+      expect { view_collection.invalidate_cache! }.to change(view_collection, :generation).by(1)
+    end
+
+    it 'rebuilds descendants when a parent changes but leaves unrelated collections cached' do
+      parent = Blueprinter::ViewCollection.new
+      parent[:default] << default_field
+
+      child = Blueprinter::ViewCollection.new
+      child.inherit(parent)
+
+      grandchild = Blueprinter::ViewCollection.new
+      grandchild.inherit(child)
+
+      unrelated = Blueprinter::ViewCollection.new
+      unrelated[:default] << new_field
+      unrelated_snapshot = unrelated.current_snapshot
+
+      parent_snapshot = parent.current_snapshot
+      child_snapshot = child.current_snapshot
+      grandchild_snapshot = grandchild.current_snapshot
+
+      added = MockField.new(:added_by_parent)
+      parent[:default] << added
+      parent.invalidate_cache!
+
+      aggregate_failures do
+        expect(parent.current_snapshot).not_to equal(parent_snapshot)
+        expect(child.current_snapshot).not_to equal(child_snapshot)
+        expect(grandchild.current_snapshot).not_to equal(grandchild_snapshot)
+        expect(unrelated.current_snapshot).to equal(unrelated_snapshot)
+
+        expect(grandchild.fields_for(:default)).to include(added)
+      end
+    end
+
+    it 'keeps each response on one snapshot when a view is loaded mid-query' do
+      parent = Blueprinter::ViewCollection.new
+      parent[:default] << default_field
+      child = Blueprinter::ViewCollection.new
+      child.inherit(parent)
+
+      snapshot = child.current_snapshot
+
+      # A parent-only view appears after the child snapshot was published.
+      parent[:late_view] << new_field
+      parent.invalidate_cache!
+
+      # The captured snapshot remains internally consistent; a fresh read sees the newly loaded view.
+      expect(snapshot[:fields]).not_to have_key(:late_view)
+      expect(child.view?(:late_view)).to eq(true)
+      expect(child.fields_for(:late_view)).to include(new_field)
     end
   end
 end

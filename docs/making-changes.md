@@ -2,7 +2,7 @@
 title: "Making Changes"
 type: how-to
 description: "Take a change from idea to mergeable PR: what every PR needs, and where each kind of change belongs in the code."
-generated: { by: cursor/claude-fable-5.1, at: "2026-10-27T21:01:11Z" }
+generated: { by: cursor/claude-fable-5.1, at: "2026-12-12T00:00:00Z" }
 verified:
   - { by: human:lessthanjacob, at: "2026-10-29T13:16:45Z" }
 ---
@@ -67,7 +67,7 @@ DSL methods run while a class body is evaluated, and write to whichever view is 
 
 1. Define it under `class << self` in `lib/blueprinter/base.rb`, writing through `current_view` so it honors `view` blocks.
 2. Decide whether it must invalidate the snapshot. Changes inside a `view` block are covered (`Base.view` invalidates after its block), but direct changes to `:default` after a render are not. Call `view_collection.invalidate_cache!` if the method can run after rendering has started.
-3. If the new state should reach subclasses, extend `View#inherit`.
+3. State reaches subclasses automatically: `ViewCollection` inheritance is a live link and every compile walks the chain. Just ensure the change calls `invalidate_cache!`, which rebuilds the affected inheritance subtree. Reserve `View#inherit` for an explicit one-time, view-level copy.
 4. If it affects field order under `sort_fields_by = :definition`, call `track_definition_order`.
 5. Unit test it in `spec/units/view_spec.rb` or `view_collection_spec.rb` and add an integration test in `base_spec.rb`.
 

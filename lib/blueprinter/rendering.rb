@@ -95,7 +95,9 @@ module Blueprinter
       raise Errors::UnknownView, "View '#{view_name}' is not defined" unless view_collection.view?(view_name)
 
       object = Blueprinter.configuration.extensions.pre_render(object, self, view_name, local_options)
-      prepare_data(object, view_name, local_options)
+      # Capture one snapshot for the whole response (including every element of a collection), so a concurrent
+      # definition swap cannot make part of this response come from a different declaration.
+      prepare_data(object, view_name, local_options, view_collection.current_snapshot)
     end
 
     # @deprecated This method is no longer supported, and was not originally intended to be public. This will be removed
@@ -122,7 +124,7 @@ module Blueprinter
 
     attr_reader :blueprint, :options
 
-    def prepare_data(object, view_name, local_options)
+    def prepare_data(object, view_name, local_options, snapshot)
       # Since we're currently providing the current view in the local_options hash when we extract fields, we can merge
       # it in ahead of time to avoid allocating a new hash for every field extraction.
       local_options_with_view = local_options.merge(view: view_name)
@@ -132,22 +134,24 @@ module Blueprinter
           object_to_hash(
             obj,
             view_name:,
-            local_options: local_options_with_view
+            local_options: local_options_with_view,
+            snapshot:
           )
         end
       else
         object_to_hash(
           object,
           view_name:,
-          local_options: local_options_with_view
+          local_options: local_options_with_view,
+          snapshot:
         )
       end
     end
 
-    def object_to_hash(object, view_name:, local_options:)
+    def object_to_hash(object, view_name:, local_options:, snapshot:)
       result_hash = {}
 
-      view_collection.fields_for(view_name).each do |field|
+      snapshot[:fields][view_name].each do |field|
         next if field.skip?(field.name, object, local_options)
 
         value = field.extract(object, local_options)
@@ -156,7 +160,7 @@ module Blueprinter
         result_hash[field.name] = value
       end
 
-      view_collection.transformers(view_name).each do |transformer|
+      snapshot[:transformers][view_name].each do |transformer|
         transformer.transform(result_hash, object, local_options)
       end
 

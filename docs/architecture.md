@@ -2,7 +2,7 @@
 title: "Architecture"
 type: explanation
 description: "Build a working model of how a blueprint is defined, compiled, and rendered, and why each mechanism has its shape."
-generated: { by: claude-code/claude-opus-5-5, at: "2026-10-21T23:22:41Z" }
+generated: { by: claude-code/claude-opus-5-5, at: "2026-12-12T00:00:00Z" }
 verified:
   - { by: human:lessthanjacob, at: "2026-10-21T23:24:23Z" }
 ---
@@ -48,14 +48,14 @@ UserBlueprint.render(user, view: :extended)
 | **Extension**       | A globally registered object that is able to modify the input object before it is rendered.                                                                                    |
 | **`local_options`** | The options passed to `render`, minus `:view`, `:root`, and `:meta`, plus the current `view:`. They reach conditions, blocks, extractors, transformers, and nested blueprints. |
 | **View collection** | A blueprint's views, held by one `ViewCollection` per blueprint class.                                                                                                         |
-| **Snapshot**        | Each view's final field list and transformer list, computed on the first render and frozen.                                                                                    |
+| **Snapshot**        | Each view's final field list and transformer list, computed on the first render (and recompiled after a declaration change), frozen and published atomically.                  |
 
 Each blueprint goes through three phases:
 
 | Phase           | When                                                       | What happens                                                                   |
 | --------------- | ---------------------------------------------------------- | ------------------------------------------------------------------------------ |
 | **Definition**  | The class body runs, normally at app boot                  | DSL calls build in-memory views and fields objects                             |
-| **Compilation** | The first render of that blueprint                         | Each view's final field list and transformer list are computed once and frozen |
+| **Compilation** | The first render of that blueprint, then again after each invalidation | Each view's final field list and transformer list are computed into a frozen snapshot |
 | **Render**      | Every `render`, `render_as_hash`, or `render_as_json` call | The object is walked field by field using the compiled lists                   |
 
 ## How a Render Works
@@ -88,9 +88,10 @@ sequenceDiagram
   Note over B,VC: false raises Errors::UnknownView
   B->>Ext: pre_render(object, blueprint, view_name, local_options)
   Ext-->>B: object (original, modified, or replaced)
+  B->>VC: current_snapshot (captured once for the whole response)
   B->>B: prepare_data: add view: to local_options, map when array-like
   loop each object
-    B->>VC: fields_for(view_name) from the compiled snapshot
+    B->>B: snapshot[:fields][view_name] from the captured snapshot
     loop each field
       B->>F: skip?(name, obj, local_options) via :if / :unless
       B->>F: extract(obj, local_options)
@@ -105,7 +106,7 @@ sequenceDiagram
       end
       B->>B: drop when nil and :exclude_if_nil, else result[name] = value
     end
-    B->>VC: transformers(view_name)
+    B->>B: snapshot[:transformers][view_name] from the captured snapshot
     B->>T: transform(result_hash, obj, local_options), mutating in place
   end
   B->>B: apply root, then meta
@@ -142,7 +143,7 @@ DSL calls add to the **current view**: the view named by the enclosing `view(nam
 - `association` requires `blueprint:` (a `Base` subclass or a `Proc` that picks one per value, checked by `BlueprintValidator`) and builds an `Association`, a `Field` subclass that uses the blueprint's `AssociationExtractor`.
 - `view(name) { ... }` creates the `View` on first use, runs the block with that view as current, then resets the current view to `:default` and invalidates the compiled snapshot.
 - `include_view(s)`, `exclude(s)`, and `transform` record view names, excluded field names, and transformer objects on the current view.
-- Subclassing a blueprint (`class AdminBlueprint < UserBlueprint`) copies the parent's views into the subclass when the subclass is defined (`ViewCollection#inherit`).
+- Subclassing a blueprint (`class AdminBlueprint < UserBlueprint`) links the subclass's `ViewCollection` to the parent's (`ViewCollection#inherit`) instead of copying it. Each collection also records its children, so a declaration change can rebuild exactly the affected inheritance subtree.
 
 ```mermaid
 flowchart LR
@@ -164,12 +165,12 @@ flowchart LR
 Pitfalls:
 
 - `view` blocks do not nest. The scope resets to `:default`, not to the enclosing view, and an exception inside the block leaves the inner view current because there is no `ensure`.
-- Inheritance is a one-time copy: changes to the parent after the subclass is defined do not reach it. The `Field` objects are shared, not duplicated, and each still belongs to the parent, so an inherited field's `if: :symbol` resolves against the parent class.
+- Inheritance is a live link, not a one-time copy. Compiling a view walks the inheritance chain root-to-leaf, layering each collection's own fields, exclusions, included views, and transformers, so declarations added to a parent after the subclass was defined still reach it. A collection's own declaration always wins over the same-named declaration it inherited: a field the subclass replaces (same output name) or an `exclude` it declares survives every parent recompile. The `Field` objects are shared, not duplicated, and each still belongs to the collection that defined it, so an inherited field's `if: :symbol` resolves against that defining class.
 - A field's extractor is fixed when the field is defined (`Configuration#default_extractor` at that moment), and each blueprint's `AssociationExtractor` captures the default extractor when its first association is defined. Changing `config.extractor_default` later affects only fields defined afterwards.
 
 ## Compilation
 
-Working out a view's final fields (defaults, included views, exclusions, sort order) is too expensive to repeat on every render, so it happens _once_. The first time a blueprint renders, `ViewCollection#ensure_cached!` computes every view's field list and transformer list in one pass and stores them as a frozen **snapshot**. Every later render reads the snapshot.
+Working out a view's final fields (defaults, included views, exclusions, sort order) is too expensive to repeat on every render, so it is compiled into a frozen **snapshot**. The first time a blueprint renders, `ViewCollection#current_snapshot` computes every view's field list and transformer list in one pass by walking the inheritance chain, then freezes them. Later renders read that snapshot lock-free until an invalidation publishes a replacement.
 
 ### Field Lists
 
@@ -207,10 +208,10 @@ The `:default` view's transformers run first, in definition order. Then come the
 
 ### Invalidation
 
-**Invalidation** discards the snapshot so the next render recompiles. It happens in exactly three places: after a `view` block, when a subclass inherits views, and when `ViewCollection#[]` creates a new view.
+**Invalidation** recompiles the snapshot and publishes the new frozen object by a single reference assignment; the previously published snapshot is never mutated. It happens after a `view` block, when a subclass links to its parent, and when `ViewCollection#[]` creates a new view. Each invalidation also bumps an integer **generation** and rebuilds the collection's descendants (the collections that inherit from it), but not unrelated collections, so rebuild work stays bounded by the actual inheritance fan-out and unrelated renders keep their cache hit.
 
 - Anything else that changes a view after the first render must call `ViewCollection#invalidate_cache!`. For example, `UserBlueprint.field :late` at runtime adds to `:default` without invalidating, so it stays invisible until something else does.
-- `Base.reflections` (the introspection API that lists a blueprint's views, fields, and associations for tooling) keeps its own memo, as do `Reflection::View#fields` and `#associations`. None of them is reset, so views and fields added after the first `reflections` call are missing from it even though rendering sees them.
+- `Base.reflections` (the introspection API that lists a blueprint's views, fields, and associations for tooling) memoizes against the view collection generation. The top-level view list rebuilds when the generation changes, and each `Reflection::View#fields` / `#associations` memo rebuilds from the current compiled snapshot when it is stale, so reflection stays in lockstep with what renders emit, including declarations that arrive after the first `reflections` call.
 
 ### Why Compile?
 
@@ -242,15 +243,16 @@ Blueprinter loads in two ways for two reasons. **Autoloading** lets an app refer
 
 A blueprint class is shared by every thread in a multi-threaded server, so anything it caches has to be safe to read concurrently.
 
-- The only lock under `lib/` is the `Mutex` in `ViewCollection`. `ensure_cached!` checks for the snapshot without the lock, builds it under the lock with a second check, and publishes it with one reference assignment, so renders after the first take _no_ lock.
+- The only lock under `lib/` is the `Mutex` in `ViewCollection`. `current_snapshot` checks for the snapshot without the lock, builds it under the lock with a second check, and publishes it with one reference assignment, so renders after the first take _no_ lock.
 - The snapshot's `Hash`es and `Array`s are frozen; the `Field` and transformer objects inside them are not.
 - The DSL is unsynchronized and assumes class bodies run before concurrent renders start.
-- Not safe: DSL calls that invalidate while other threads render. `fields_for` reads the snapshot reference twice and `invalidate_cache!` writes it without the lock.
+- A definition swap while other threads render is safe at the snapshot level. `invalidate_cache!` builds the replacement under the lock and publishes it atomically; it never mutates the snapshot a render already holds. `Rendering#hashify` captures the snapshot reference once and threads it through `prepare_data` to every `object_to_hash` (including each element of a collection), so one response always comes from a single complete declaration rather than two versions. Mutating the underlying `View` / `Field` objects themselves from another thread remains outside the supported contract.
+- The generation is an integer read without the lock, not a boolean "finalized" flag: a stale memo (such as `Reflection`) is detected by comparing generations and replaced, which is safe on every Ruby engine.
 
 Changes must keep these invariants:
 
-- `ensure_cached!` keeps its shape: nil-check without the lock, rebuild under the `Mutex` with a second check, publish by one reference assignment. No boolean "finalized" flag: a boolean read without the lock has no visibility guarantee on JRuby, while a frozen object published by one reference assignment is safe on every Ruby engine.
-- `fields_for` and `transformers` stay lock-free reads of the snapshot after the first compile.
+- The first compile keeps its shape: nil-check without the lock, rebuild under the `Mutex` with a second check, publish by one reference assignment. Later swaps publish a freshly built frozen snapshot the same way. No boolean "finalized" flag: a boolean read without the lock has no visibility guarantee on JRuby, while a frozen object published by one reference assignment (and the integer generation) is safe on every Ruby engine.
+- `fields_for` and `transformers` stay lock-free reads of the current snapshot after the first compile.
 - Class-level state written during render must be an idempotent memo, as `Field@_if_callable`, `Configuration@_array_like_classes` and `@_default_extractor`, and the `Reflection` memos are.
 
 ## Public API and Compatibility

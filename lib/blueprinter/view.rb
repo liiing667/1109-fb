@@ -22,6 +22,10 @@ module Blueprinter
       @definition_order << DefinitionPlaceholder.new(method, viewable)
     end
 
+    # Copies another view's local declarations into this view. Blueprint-level inheritance does not use this:
+    # ViewCollection keeps a live link to the parent collection so that late parent declarations still flow in.
+    # This remains available for code that wants a one-time, view-level copy, where copied fields become this view's
+    # own declarations and therefore take precedence over anything later inherited under the same output name.
     def inherit(view)
       view.fields.each_value do |field|
         self << field

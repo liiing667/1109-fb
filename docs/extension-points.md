@@ -2,7 +2,7 @@
 title: "Extension Points Reference"
 type: reference
 description: "Know the exact contract before writing or changing an extractor, transformer, extension, or reflection consumer, or raising a new error."
-generated: { by: claude-code/claude-opus-5-5, at: "2026-10-21T23:22:41Z" }
+generated: { by: claude-code/claude-opus-5-5, at: "2026-12-12T00:00:00Z" }
 verified:
   - { by: human:lessthanjacob, at: "2026-10-21T23:24:23Z" }
 ---
@@ -124,7 +124,7 @@ UserBlueprint.reflections[:extended].associations[:vehicles].blueprint # => Vehi
 
 - `fields` and `associations` are keyed by output name, and reflect inheritance, included views, and exclusions.
 - Each field is a `Reflection::Field(:name, :display_name, :options)` and each association a `Reflection::Association(:name, :display_name, :blueprint, :view, :options)`. `:name` is the source method and `:display_name` the output key. (The YARD comment says the hash is keyed by method name; it's keyed by output name.)
-- The results are cached and never refreshed. The list of views is fixed at the first `reflections` call, and each view's `fields` and `associations` at their own first call, so anything added afterwards is missing from them even though rendering sees it.
+- The results are memoized against the view collection generation and refreshed when stale. The view list rebuilds after a structural change, and each view's `fields` and `associations` rebuild from the current compiled snapshot, so reflection stays in lockstep with what rendering emits, including late declarations and dynamic inheritance.
 
 In the code: `lib/blueprinter/reflection.rb`.
 

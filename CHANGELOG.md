@@ -1,4 +1,8 @@
 ## Unreleased
+- 🐛 [BUGFIX] Makes blueprint view inheritance dynamic, so fields, exclusions, included views, and transformers added to a parent blueprint after a subclass is defined now reach the subclass. A subclass's own same-named field override or `exclude` is preserved across parent recompiles instead of being reverted.
+- 🐛 [BUGFIX] Publishes each compiled view snapshot as an immutable, generation-tracked object and swaps it atomically, so a render that starts while new declarations are being saved always uses one complete, internally consistent declaration instead of mixing two versions.
+- 🐛 [BUGFIX] Keeps `reflections` in lockstep with rendered output by refreshing its memos against the view collection generation, so views and fields added after the first `reflections` call are reflected correctly.
+- 💅 [ENHANCEMENT] Confines cache rebuilding after a declaration change to the affected inheritance subtree; unrelated blueprints and unchanged renders keep their cached snapshot without taking the compile lock.
 - 💅 [ENHANCEMENT] Marks `Transformer`, `AutoExtractor`, and the `AutoExtractor#extractor` override hook as public API, matching the README's subclassing docs. See [#612](https://github.com/procore-oss/blueprinter/pull/612). Thanks to [@lessthanjacob](https://github.com/lessthanjacob).
 
 ## 1.3.0 - 2026/04/14

@@ -843,4 +843,239 @@ describe '::Base' do
       expect(result.keys).to match_array([:id, :name, :description, :status])
     end
   end
+
+  describe 'dynamic view inheritance' do
+    let(:obj) { OpenStruct.new(id: 1, name: 'Widget', label: 'custom', sku: 'W-1') }
+
+    it 'renders fields added to the parent after the subclass was defined' do
+      parent = Class.new(Blueprinter::Base) do
+        identifier :id
+      end
+      child = Class.new(parent) do
+        field :name
+      end
+
+      # Prime the child's compiled snapshot before the parent gains a declaration.
+      expect(child.render_as_hash(obj).keys).to eq([:id, :name])
+
+      parent.view_collection[:default] << Blueprinter::Field.new(
+        :sku, :sku, Blueprinter.configuration.default_extractor, parent
+      )
+      parent.view_collection.invalidate_cache!
+
+      expect(child.render_as_hash(obj).keys).to eq([:id, :name, :sku])
+    end
+
+    it 'keeps an explicit same-named override in the child through parent recompiles' do
+      parent = Class.new(Blueprinter::Base) do
+        identifier :id
+        field :label
+      end
+      child = Class.new(parent) do
+        field :name, name: :label
+      end
+
+      expect(child.render_as_hash(obj)[:label]).to eq('custom')
+
+      # Rebuild the parent several times; the child's replacement must never be reverted.
+      parent.view_collection[:default] << Blueprinter::Field.new(
+        :sku, :sku, Blueprinter.configuration.default_extractor, parent
+      )
+      parent.view_collection.invalidate_cache!
+      parent.view_collection.invalidate_cache!
+
+      rendered = child.render_as_hash(obj)
+      expect(rendered[:label]).to eq('custom')
+      expect(rendered).to have_key(:sku)
+    end
+
+    it 'honors a field deleted via exclude in the child even when the parent keeps the field' do
+      parent = Class.new(Blueprinter::Base) do
+        identifier :id
+        fields :name, :sku
+      end
+      child = Class.new(parent) do
+        view :trimmed do
+          exclude :sku
+        end
+      end
+
+      parent.view_collection.invalidate_cache!
+
+      expect(child.render_as_hash(obj, view: :trimmed).keys).to eq([:id, :name])
+      expect(parent.render_as_hash(obj, view: :trimmed).keys).to eq([:id, :name, :sku])
+    end
+
+    it 'renders a parent view that is only loaded while the query is running' do
+      parent = Class.new(Blueprinter::Base) do
+        identifier :id
+      end
+      child = Class.new(parent) do
+        field :name
+      end
+
+      expect(child.view?(:late)).to eq(false)
+
+      parent.view(:late) do
+        field :sku
+      end
+
+      expect(child.view?(:late)).to eq(true)
+      expect(child.render_as_hash(obj, view: :late).keys).to eq([:id, :name, :sku])
+    end
+
+    it 'lets the child replace an inherited identifier without it being reverted by a parent recompile' do
+      parent = Class.new(Blueprinter::Base) do
+        identifier :id
+        field :name
+      end
+      child = Class.new(parent) do
+        # Same output name :id, but sourced from a different method on the child.
+        identifier :sku, name: :id
+      end
+
+      rendered = child.render_as_hash(obj)
+      expect(rendered.keys).to contain_exactly(:id, :name)
+      expect(rendered.keys.first).to eq(:id)
+      expect(rendered[:id]).to eq('W-1')
+
+      parent.view_collection[:default] << Blueprinter::Field.new(
+        :label, :label, Blueprinter.configuration.default_extractor, parent
+      )
+      parent.view_collection.invalidate_cache!
+
+      result = child.render_as_hash(obj)
+      expect(result.keys).to contain_exactly(:id, :name, :label)
+      expect(result.keys.first).to eq(:id)
+      # The child's replacement still wins after the parent was recompiled.
+      expect(result[:id]).to eq('W-1')
+    end
+
+    it 'orders inherited and own fields by definition order when configured' do
+      Blueprinter.configure { |config| config.sort_fields_by = :definition }
+
+      parent = Class.new(Blueprinter::Base) do
+        identifier :id
+        field :name
+      end
+      child = Class.new(parent) do
+        field :sku
+      end
+
+      # Parent's declarations come first in the chain, then the child's own ones.
+      expect(child.render_as_hash(obj).keys).to eq([:id, :name, :sku])
+
+      # A late parent declaration still reaches the child and keeps the parent-before-child layering.
+      parent.view_collection[:default] << Blueprinter::Field.new(
+        :label, :label, Blueprinter.configuration.default_extractor, parent
+      )
+      parent.view_collection.invalidate_cache!
+
+      expect(child.render_as_hash(obj).keys).to eq([:id, :name, :label, :sku])
+    ensure
+      reset_blueprinter_config!
+    end
+  end
+
+  describe 'render/reflection reconciliation' do
+    let(:obj) { OpenStruct.new(id: 1, name: 'Widget', sku: 'W-1') }
+
+    it 'reflections list views and fields added after the first reflections call' do
+      blueprint = Class.new(Blueprinter::Base) do
+        identifier :id
+        field :name
+      end
+
+      expect(blueprint.reflections.keys).to eq([:identifier, :default])
+
+      blueprint.view(:extended) do
+        field :sku
+      end
+
+      expect(blueprint.reflections.keys).to include(:extended)
+      expect(blueprint.reflections[:extended].fields.keys).to eq([:id, :name, :sku])
+      expect(blueprint.render_as_hash(obj, view: :extended).keys).to eq([:id, :name, :sku])
+    end
+
+    it 'reflections follow a parent declaration added after inheritance' do
+      parent = Class.new(Blueprinter::Base) do
+        identifier :id
+      end
+      child = Class.new(parent) do
+        field :name
+      end
+
+      expect(child.reflections[:default].fields.keys).to eq([:id, :name])
+
+      parent.view_collection[:default] << Blueprinter::Field.new(
+        :sku, :sku, Blueprinter.configuration.default_extractor, parent
+      )
+      parent.view_collection.invalidate_cache!
+
+      expect(child.reflections[:default].fields.keys).to eq([:id, :name, :sku])
+      expect(child.render_as_hash(obj).keys).to eq([:id, :name, :sku])
+    end
+
+    it 'keeps every concurrent render internally consistent while definitions are swapped' do
+      # Answers every reader with nil so late-added field methods do not raise; nil fields are still emitted
+      # because none sets exclude_if_nil.
+      model = Class.new do
+        def method_missing(*)
+          nil
+        end
+
+        def respond_to_missing?(*)
+          true
+        end
+      end.new
+
+      blueprint = Class.new(Blueprinter::Base) do
+        identifier :id
+        field :name
+      end
+      1.upto(8) do |n|
+        blueprint.view_collection[:default] << Blueprinter::Field.new(
+          :"field_#{n}", :"field_#{n}", Blueprinter.configuration.default_extractor, blueprint
+        )
+      end
+      blueprint.view_collection.invalidate_cache!
+
+      stop = false
+      seen = []
+      seen_mutex = Mutex.new
+
+      mutator = Thread.new do
+        n = 9
+        until stop
+          blueprint.view_collection[:default] << Blueprinter::Field.new(
+            :"field_#{n}", :"field_#{n}", Blueprinter.configuration.default_extractor, blueprint
+          )
+          blueprint.view_collection.invalidate_cache!
+          n += 1
+          sleep 0.001
+        end
+      end
+
+      renderers = Array.new(4) do
+        Thread.new do
+          until stop
+            result = blueprint.render_as_hash(model)
+            snapshot = blueprint.view_collection.current_snapshot
+            expected = snapshot[:fields][:default].map(&:name)
+            # A render must exactly match one complete published declaration, never a mix of two versions.
+            raise 'torn render' unless result.keys.sort == expected.sort
+
+            seen_mutex.synchronize { seen << result.keys }
+          end
+        end
+      end
+
+      sleep 0.2
+      stop = true
+      mutator.join
+      renderers.each(&:join)
+
+      expect(seen).not_to be_empty
+    end
+  end
 end

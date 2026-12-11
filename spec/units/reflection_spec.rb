@@ -150,4 +150,58 @@ describe Blueprinter::Reflection do
     expect(assoc.blueprint).to eq part_blueprint
     expect(assoc.view).to eq :extended
   end
+
+  it 'refreshes the reflected views after a new view block is defined' do
+    blueprint = Class.new(Blueprinter::Base) do
+      identifier :id
+      field :name
+    end
+
+    expect(blueprint.reflections.keys).to eq([:identifier, :default])
+
+    blueprint.view :extended do
+      field :description
+    end
+
+    expect(blueprint.reflections.keys).to include(:extended)
+    expect(blueprint.reflections[:extended].fields.keys).to match_array([:id, :name, :description])
+  end
+
+  it 'refreshes reflected fields after a late mutation and stays in lockstep with rendering' do
+    blueprint = Class.new(Blueprinter::Base) do
+      identifier :id
+      field :name
+    end
+
+    expect(blueprint.reflections[:default].fields.keys).to eq([:id, :name])
+
+    blueprint.view_collection[:default] << Blueprinter::Field.new(
+      :late, :late, Blueprinter.configuration.default_extractor, blueprint
+    )
+    blueprint.view_collection.invalidate_cache!
+
+    expect(blueprint.reflections[:default].fields.keys).to match_array([:id, :name, :late])
+    expect(blueprint.reflections[:default].associations).to eq({})
+  end
+
+  it 'refreshes reflected associations after a late mutation' do
+    blueprint = Class.new(Blueprinter::Base) do
+      identifier :id
+    end
+
+    expect(blueprint.reflections[:default].associations).to eq({})
+
+    blueprint.view_collection[:default] << Blueprinter::Association.new(
+      method: :category,
+      name: :category,
+      extractor: blueprint.send(:association_extractor),
+      blueprint: category_blueprint,
+      parent_blueprint: blueprint,
+      view: :default,
+      options: {}
+    )
+    blueprint.view_collection.invalidate_cache!
+
+    expect(blueprint.reflections[:default].associations.keys).to eq([:category])
+  end
 end

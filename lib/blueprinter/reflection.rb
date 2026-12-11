@@ -23,9 +23,14 @@ module Blueprinter
     # @return [Hash<Symbol, Blueprinter::Reflection::View>]
     #
     def reflections
-      @_reflections ||= view_collection.views.transform_values do |view|
-        View.new(view.name, view_collection)
+      return @_reflections if defined?(@_reflections) && @_reflections_generation == view_collection.generation
+
+      @_reflections = view_collection.effective_view_names.each_with_object({}) do |view_name, views|
+        views[view_name] = View.new(view_name, view_collection)
       end
+      @_reflections_generation = view_collection.generation
+
+      @_reflections
     end
 
     #
@@ -45,26 +50,43 @@ module Blueprinter
       # @return [Hash<Symbol, Blueprinter::Reflection::Field>]
       #
       def fields
-        @_fields ||= @view_collection.fields_for(name).each_with_object({}) do |field, obj|
-          next if field.options[:association]
+        refresh! unless @_fields_generation == @view_collection.generation
 
-          obj[field.name] = Field.new(field.method, field.name, field.options)
-        end
+        @_fields
       end
 
-      #
-      # Returns a Hash of associations in this view (recursive) keyed by method name.
       #
       # @return [Hash<Symbol, Blueprinter::Reflection::Association>]
       #
       def associations
-        @_associations ||= @view_collection.fields_for(name).each_with_object({}) do |field, obj|
-          next unless field.options[:association]
+        refresh! unless @_associations_generation == @view_collection.generation
 
-          blueprint = field.options.fetch(:blueprint)
-          view = field.options[:view] || :default
-          obj[field.name] = Association.new(field.method, field.name, blueprint, view, field.options)
+        @_associations
+      end
+
+      private
+
+      # Rebuilds both memos from the current compiled snapshot, keeping reflection in lockstep with what renders
+      # actually emit. The generation check (an integer read, not a boolean flag) works without synchronization on
+      # every Ruby engine; a stale memo is simply replaced rather than mutated in place.
+      def refresh!
+        fields = {}
+        associations = {}
+
+        @view_collection.fields_for(name).each do |field|
+          if field.options[:association]
+            blueprint = field.options.fetch(:blueprint)
+            view = field.options[:view] || :default
+            associations[field.name] = Association.new(field.method, field.name, blueprint, view, field.options)
+          else
+            fields[field.name] = Field.new(field.method, field.name, field.options)
+          end
         end
+
+        @_fields = fields
+        @_associations = associations
+        @_fields_generation = @view_collection.generation
+        @_associations_generation = @view_collection.generation
       end
     end
   end
