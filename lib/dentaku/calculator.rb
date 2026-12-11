@@ -6,6 +6,7 @@ require 'dentaku/parser'
 require 'dentaku/string_casing'
 require 'dentaku/token'
 require 'dentaku/humanize_visitor'
+require 'dentaku/trace'
 
 module Dentaku
   class Calculator
@@ -90,6 +91,55 @@ module Dentaku
 
         node.value(memory)
       end
+    end
+
+    # Evaluate `expression` while recording an audit {Dentaku::Trace}. The
+    # trace only observes the evaluation that actually runs: identifier reads
+    # (with the value each read resolved to), the branch taken by every
+    # IF/CASE, and operands or branches skipped by short-circuiting. Nothing is
+    # re-evaluated to build the explanation, and unexecuted branches stay
+    # unevaluated.
+    #
+    # Returns a result object exposing both the computed value and the trace.
+    def evaluate_with_trace(expression, data = {})
+      if expression.is_a?(Array) || expression.is_a?(Hash)
+        raise ArgumentError, 'evaluate_with_trace expects a single expression'
+      end
+
+      trace = Dentaku::Trace.new(expression)
+      context = trace.bind(evaluation_context(data, :strict))
+
+      value =
+        begin
+          store(context) do
+            node = ast(expression)
+            unbound = node.dependencies(memory)
+
+            unless unbound.empty?
+              raise UnboundVariableError.new(unbound),
+                    "no value provided for variables: #{unbound.uniq.join(', ')}"
+            end
+
+            node.value(memory)
+          end
+        rescue Dentaku::Error => e
+          trace.record(:error, message: e.message,
+                        error_class: e.class.name,
+                        unbound: (e.respond_to?(:unbound_variables) ? e.unbound_variables : []))
+          e.trace = trace
+          raise
+        end
+
+      TracedResult.new(value, trace)
+    end
+
+    # Permissive counterpart of {#evaluate_with_trace}: never raises a
+    # Dentaku::Error; when evaluation fails the result value is the block
+    # result (or nil) and the trace records the failure evidence.
+    def trace(expression, data = {}, &block)
+      evaluate_with_trace(expression, data)
+    rescue Dentaku::Error => e
+      TracedResult.new(block ? block.call(expression, e) : nil, e.trace)
     end
 
     private def evaluate_array!(expression, data = {}, &block)

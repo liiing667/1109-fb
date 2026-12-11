@@ -53,6 +53,7 @@ module Dentaku
       end
 
       def value(context = {})
+        tracing = traced?(context)
         left_value = begin
           left.value(context)
         rescue UnboundVariableError => unbound
@@ -60,7 +61,15 @@ module Dentaku
         end
 
         unless left_value.is_a?(UnboundVariableError)
-          return left_value if decisive?(left_value)
+          if decisive?(left_value)
+            if tracing
+              record(context, :skipped,
+                     construct: self.class.name.split("::").last.to_sym,
+                     branch: :right, node: describe(right),
+                     reason: :short_circuit, decisive_value: left_value)
+            end
+            return left_value
+          end
 
           return right.value(context)
         end
@@ -68,8 +77,16 @@ module Dentaku
         # The left operand is unbound; the right operand can still decide the
         # result on its own. If it does not, the left value was needed.
         right_value = right.value(context)
-        raise left_value unless decisive?(right_value)
+        unless decisive?(right_value)
+          raise left_value
+        end
 
+        if tracing
+          record(context, :skipped,
+                 construct: self.class.name.split("::").last.to_sym,
+                 branch: :left, node: describe(left),
+                 reason: :unbound_short_circuit, decisive_value: right_value)
+        end
         right_value
       end
 

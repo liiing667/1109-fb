@@ -447,6 +447,49 @@ be evaluated (e.g. raise `ZeroDivisionError`).  The non-bang `solve` method will
 find as many solutions as possible and return the symbol `:undefined` for the
 problem formulas.
 
+#### Calculator.evaluate_with_trace / Calculator.trace
+
+For an audit or review screen you often need to show not just the result of a
+rule but the path the calculation actually took: which variables were read and
+the value each read resolved to, which `IF`/`CASE` branch was selected, and
+which operands or branches were never evaluated because of short-circuiting.
+
+`evaluate_with_trace` runs a normal strict evaluation and returns a
+`Dentaku::TracedResult` holding both the value and a `Dentaku::Trace`:
+
+```ruby
+rule = "CASE tier WHEN 1 THEN fee WHEN 2 THEN fee * 2 ELSE fee * 3 END"
+result = calc.evaluate_with_trace(rule, tier: 2, fee: 10)
+
+result.value                       #=> 20
+result.trace.decisions             #=> [{construct: :case, choice: :then, switch_value: 2, ...}]
+result.trace.data_used             #=> [["tier", 2], ["fee", 10]]
+result.skipped.map { |e| e.details[:branch] } #=> [:then, :else]
+```
+
+The trace is built from the evaluation that really runs, never by walking the
+AST again:
+
+- **Same-named bindings stay distinct.** A name bound both in the external
+  data and inside an inner scope (e.g. `MAP(items, x, x * 2)`) produces a
+  separate read event for every actual read, tagged with its `:source`
+  (`:external`, `:binding`, `:formula` or `:proc`) and scope level, so an
+  explanation never collapses to "the last value read".
+- **Short-circuited branches are reported as skipped, not as evidence.** An
+  identifier on a branch that never runs is never read and never appears in
+  `data_used`; the branch is listed under `skipped` instead. Describing a
+  skipped branch uses only its static text and never evaluates it, so the
+  original laziness and side effects are preserved.
+- **Reused expressions keep independent traces.** A cached AST can be
+  evaluated many times; each evaluation gets its own trace, and nothing is
+  stored on the shared AST nodes.
+
+The permissive `Calculator#trace` never raises: on failure the value is `nil`
+(or the result of an optional block) and the trace records an `:error` event.
+In strict mode the raised `Dentaku::Error` carries the same partial trace in
+its `trace` attribute, which is especially useful for unbound variables and
+numeric errors such as division by zero.
+
 INLINE COMMENTS
 ---------------------------------
 

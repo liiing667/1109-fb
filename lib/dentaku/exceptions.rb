@@ -4,6 +4,8 @@ module Dentaku
   # built-ins (Dentaku::ArgumentError, Dentaku::ZeroDivisionError).
   module Error
     attr_accessor :assigned_to
+    # set when the failing evaluation was run through Calculator#evaluate_with_trace
+    attr_accessor :trace
   end
 
   class BaseError < StandardError

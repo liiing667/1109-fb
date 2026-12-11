@@ -24,7 +24,27 @@ module Dentaku
       end
 
       def value(context = {})
-        predicate.value(context) ? left.value(context) : right.value(context)
+        condition = predicate.value(context)
+
+        if condition
+          chosen, unchosen = left, right
+          choice = :then
+        else
+          chosen, unchosen = right, left
+          choice = :else
+        end
+
+        if traced?(context)
+          record(context, :branch,
+                 construct: :if, choice: choice,
+                 predicate: describe(predicate), predicate_value: condition,
+                 taken: describe(chosen))
+          record(context, :skipped,
+                 construct: :if, branch: choice == :then ? :else : :then,
+                 node: describe(unchosen), reason: :short_circuit)
+        end
+
+        chosen.value(context)
       end
 
       def node_type

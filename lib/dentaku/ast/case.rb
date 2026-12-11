@@ -51,15 +51,53 @@ module Dentaku
 
       def value(context = {})
         switch_value = @switch.value(context)
+        tracing = traced?(context)
+
+        record(context, :branch,
+               construct: :case, choice: :switch,
+               switch: describe(@switch), switch_value: switch_value) if tracing
+
+        matched = nil
+        skipped_conditions = []
+
         @conditions.each do |condition|
-          if condition.when.value(context) == switch_value
+          when_value = condition.when.value(context)
+          matched = when_value == switch_value
+
+          if tracing
+            record(context, :branch,
+                   construct: :case, choice: :when,
+                   node: describe(condition.when), when_value: when_value,
+                   switch_value: switch_value, matched: matched)
+          end
+
+          if matched
+            record(context, :branch,
+                   construct: :case, choice: :then,
+                   node: describe(condition.then), switch_value: switch_value) if tracing
+
+            # every remaining WHEN/THEN pair is never evaluated
+            skipped_conditions.each do |skipped|
+              record_skipped_case_branch(context, skipped)
+            end
+            record_case_else_skipped(context) if @else
+
             return condition.then.value(context)
           end
+
+          skipped_conditions << condition
         end
 
         if @else
+          if tracing
+            record(context, :branch,
+                   construct: :case, choice: :else,
+                   node: describe(@else), switch_value: switch_value)
+            skipped_conditions.each { |skipped| record_skipped_case_branch(context, skipped) }
+          end
           return @else.value(context)
         else
+          skipped_conditions.each { |skipped| record_skipped_case_branch(context, skipped) } if tracing
           raise ArgumentError.for(:invalid_value), "No block matched the switch value '#{switch_value}'"
         end
       end
@@ -85,6 +123,18 @@ module Dentaku
       end
 
       private
+
+      def record_skipped_case_branch(context, condition)
+        record(context, :skipped,
+               construct: :case, branch: :then,
+               node: describe(condition.then), reason: :not_matched)
+      end
+
+      def record_case_else_skipped(context)
+        record(context, :skipped,
+               construct: :case, branch: :else,
+               node: describe(@else), reason: :matched_when)
+      end
 
       # pruning evaluates the switch and each when-clause until one matches;
       # all of them must be side-effect free before we may do that

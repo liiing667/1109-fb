@@ -9,11 +9,11 @@ module Dentaku
         expression      = @args[2]
 
         collection.select do |item_value|
-          expression.value(
-            context.merge(
-              FlatHash.from_hash_with_intermediates(item_identifier => item_value)
-            )
+          inner = context.merge(
+            FlatHash.from_hash_with_intermediates(item_identifier => item_value)
           )
+          trace = trace(context)
+          trace ? trace.with_scope { expression.value(inner) } : expression.value(inner)
         end
       end
     end

@@ -37,11 +37,14 @@ module Dentaku
       private
 
       def mapped_value(expression, context, item_context)
-        expression.value(
-          context.merge(
-            FlatHash.from_hash_with_intermediates(item_context)
-          )
-        )
+        inner = context.merge(FlatHash.from_hash_with_intermediates(item_context))
+        trace = trace(context)
+
+        if trace
+          trace.with_scope { expression.value(inner) }
+        else
+          expression.value(inner)
+        end
       rescue => e
         raise e if context["__evaluation_mode"] == :strict
         nil

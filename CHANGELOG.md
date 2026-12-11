@@ -1,5 +1,27 @@
 # Change Log
 
+## [Unreleased]
+- add `Calculator#evaluate_with_trace` and the permissive `Calculator#trace`,
+  returning a `Dentaku::TracedResult` (value + `Dentaku::Trace`) for audit /
+  review screens. The trace records, for the evaluation that actually ran:
+  - every identifier read with the value it resolved to and its source
+    (`:external`, `:binding`, `:formula`, `:proc`). A name bound both
+    externally and inside an inner scope (e.g. `MAP(items, x, ...)`) keeps a
+    separate event per read instead of collapsing to the last value
+  - the branch taken by each `IF`/`CASE` (`Trace#decisions`) and the switch /
+    predicate value that selected it, i.e. the business tier actually passed
+    through
+  - operands and branches skipped by short-circuiting (`Trace#skipped`). A
+    skipped branch is described from its static text and is never evaluated,
+    so unexecuted branches cannot be mistaken for evidence and existing
+    laziness / side effects are unchanged
+- the trace travels through the evaluation context under the reserved
+  `:__trace` key, so cached ASTs stay untouched and reused expressions get
+  independent traces. On failure the raised `Dentaku::Error` carries the
+  partial trace in its `trace` attribute (unbound variables, division by
+  zero, numeric overflow); the permissive `#trace` records an `:error` event
+  instead of raising
+
 ## [v4.2.1] 2026-11-23
 - `ROUNDUP` and `ROUNDDOWN` no longer hang on a very negative precision.
   Since 4.2.0, `ROUNDUP(7, -1000000000)` built a billion-digit power of ten

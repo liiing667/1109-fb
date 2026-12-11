@@ -1,3 +1,5 @@
+require_relative './tracing'
+
 module Dentaku
   module AST
     class Node
@@ -6,6 +8,8 @@ module Dentaku
       # guards are never evaluated and every branch is reported
       STATIC_MODE_KEY = "__static_dependencies".freeze
       STATIC_CONTEXT = { STATIC_MODE_KEY => true }.freeze
+
+      include AST::Tracing
 
       def self.precedence
         0
