@@ -243,6 +243,13 @@ class MultipleChoiceFilter(Filter):
         if self.always_filter:
             return False
 
+        # Selecting every choice for an OR filter can be equivalent to no
+        # restriction when the choices cover the complete value domain.  For
+        # a conjoined (AND) filter, however, every selected value must still
+        # match; selecting all choices is not a no-op.
+        if self.conjoined:
+            return False
+
         # A reasonable default for being a noop...
         if self.extra.get("required") and len(value) == len(self.field.choices):
             return True

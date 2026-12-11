@@ -421,6 +421,20 @@ class MultipleChoiceFilterTests(TestCase):
         f.always_filter = False
         self.assertFalse(f.is_noop(None, ["value"]))
 
+    def test_is_noop_conjoined_all_choices_is_not_noop(self):
+        f = MultipleChoiceFilter(field_name="somefield", conjoined=True, required=True)
+        f.always_filter = False
+        f.field.choices = ["first", "second"]
+
+        self.assertFalse(f.is_noop(None, ["first", "second"]))
+
+    def test_is_noop_or_all_choices_can_still_short_circuit(self):
+        f = MultipleChoiceFilter(field_name="somefield", required=True)
+        f.always_filter = False
+        f.field.choices = ["first", "second"]
+
+        self.assertTrue(f.is_noop(None, ["first", "second"]))
+
     def test_filtering(self):
         qs = mock.Mock(spec=["filter"])
         f = MultipleChoiceFilter(field_name="somefield")

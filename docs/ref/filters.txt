@@ -264,6 +264,10 @@ filtering overhead, particularly of the `distinct` call.
 Set `always_filter` to False after instantiation to enable the default `is_noop`
 test.
 
+The default all-choices shortcut applies to ordinary OR filtering.  It does not
+short-circuit a conjoined (AND) filter, because selecting every choice still
+requires the matched object to satisfy every selected value.
+
 Override `is_noop` if you require a different test for your application.
 
 

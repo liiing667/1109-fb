@@ -210,3 +210,62 @@ class SpacewalkRecord(models.Model):
 
     astronaut = models.CharField(max_length=100)
     duration = models.DurationField()
+
+
+class ApprovalCategory(models.Model):
+    code = models.CharField(max_length=32, unique=True)
+    label = models.CharField(max_length=100)
+    is_visible = models.BooleanField(default=True)
+    sort_order = models.IntegerField(default=0)
+
+    class Meta:
+        ordering = ["sort_order", "id"]
+
+    def __str__(self):
+        return self.label
+
+
+class ApprovalApplication(models.Model):
+    reference = models.CharField(max_length=32, unique=True)
+    title = models.CharField(max_length=200)
+    scope = models.CharField(max_length=64, default="education")
+    sort_rank = models.IntegerField(default=0)
+
+    class Meta:
+        ordering = ["sort_rank", "id"]
+
+    def __str__(self):
+        return self.reference
+
+
+class ApprovalConfirmation(models.Model):
+    class Status(models.TextChoices):
+        VALID = "valid", "Valid"
+        INVALID = "invalid", "Invalid"
+        PENDING = "pending", "Pending"
+
+    application = models.ForeignKey(
+        ApprovalApplication,
+        related_name="confirmations",
+        on_delete=models.CASCADE,
+    )
+    category = models.ForeignKey(
+        ApprovalCategory,
+        related_name="confirmations",
+        on_delete=models.PROTECT,
+    )
+    status = models.CharField(
+        max_length=16,
+        choices=Status.choices,
+        default=Status.VALID,
+    )
+    confirmed_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [
+            models.Index(
+                fields=["application", "category", "status"],
+                name="approval_conf_app_cat_status",
+            ),
+            models.Index(fields=["category", "status"], name="approval_conf_cat_status"),
+        ]

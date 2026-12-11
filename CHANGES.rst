@@ -1,3 +1,10 @@
+Unreleased
+----------
+
+* Fixed ``MultipleChoiceFilter.is_noop`` so selecting every choice does not
+  short-circuit a ``conjoined=True`` (AND) filter.  The all-choices shortcut
+  remains available to the default OR behavior when explicitly enabled.
+
 Version 26.2 (2026-10-03)
 -------------------------
 
