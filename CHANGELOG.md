@@ -7,6 +7,16 @@ and this project adheres to [Break Versioning](https://www.taoensso.com/break-ve
 
 ## [Unreleased]
 
+### Added
+
+- Required and optional step policies, bounded step timeouts, per-run receipts
+  and reports, and bounded memoization for confirmed `tee` observations.
+
+### Fixed
+
+- Step event payloads no longer retain mutable business input across
+  concurrent runs, and required `tee`/`check` failures are no longer silently
+  treated as successful side effects.
 
 ## [0.16.0] - 2024-01-17
 

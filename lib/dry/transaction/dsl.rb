@@ -3,12 +3,13 @@
 module Dry
   module Transaction
     class DSL < Module
-      def initialize(step_adapters:)
+      def initialize(step_adapters:, default_options: {})
         super()
         @step_adapters = step_adapters
+        @default_options = default_options
 
         define_steps
-        define_dsl
+        define_dsl(default_options)
       end
 
       def inspect
@@ -25,18 +26,21 @@ module Dry
         end
       end
 
-      def define_dsl
-        module_exec(@step_adapters) do |step_adapters|
+      def define_dsl(default_options)
+        module_exec(@step_adapters, default_options) do |step_adapters, defaults|
+          define_method(:transaction_options) { defaults }
+
           step_adapters.each do |adapter_name, adapter|
             define_method(adapter_name) do |step_name, with: nil, **options|
               operation_name = with
 
               steps << Step.new(
                 adapter: adapter,
+                adapter_name: adapter_name,
                 name: step_name,
                 operation_name: operation_name,
                 operation: nil, # operations are resolved only when transactions are instantiated
-                options: options
+                options: defaults.merge(options)
               )
             end
           end

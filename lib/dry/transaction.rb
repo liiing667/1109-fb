@@ -48,6 +48,21 @@ module Dry
   # * `tee`   --- ignore the output of the operation and pass through its original
   #   input as a `Success`
   #
+  # Steps also accept execution policy options:
+  #
+  # * `required:` --- whether a failed or timed-out step aborts the transaction.
+  #   `check` defaults to required, while `tee` defaults to optional.
+  # * `timeout:` --- an execution budget in seconds. Optional steps record a
+  #   timeout and continue; required steps fail the transaction.
+  # * `memoize:` --- for `tee`, reuse a confirmed observation for the same input.
+  #
+  # Transaction-level defaults can be supplied to `Dry::Transaction` itself,
+  # for example `Dry::Transaction(step_timeout: 0.5, max_cache_entries: 256)`.
+  #
+  # Every call produces a per-run report. Use `#call_with_report` or inspect
+  # `#last_report` to reconcile declared policies, actual invocations, timeouts,
+  # and receipt states.
+  #
   # [dry-monads]: https://rubygems.org/gems/dry-monads
   #
   # @example
@@ -73,7 +88,7 @@ module Dry
   # @return [Module] the transaction module
   #
   # @api public
-  def self.Transaction(container: nil, step_adapters: Transaction::StepAdapters)
-    Transaction::Builder.new(container: container, step_adapters: step_adapters)
+  def self.Transaction(container: nil, step_adapters: Transaction::StepAdapters, **options)
+    Transaction::Builder.new(container: container, step_adapters: step_adapters, **options)
   end
 end

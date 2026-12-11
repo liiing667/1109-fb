@@ -10,10 +10,12 @@ module Dry
     class Builder < Module
       attr_reader :dsl_mod
       attr_reader :resolver_mod
+      attr_reader :default_options
 
-      def initialize(step_adapters:, container: nil)
+      def initialize(step_adapters:, container: nil, **default_options)
         super()
-        @dsl_mod = DSL.new(step_adapters: step_adapters)
+        @default_options = default_options.freeze
+        @dsl_mod = DSL.new(step_adapters: step_adapters, default_options: @default_options)
         @resolver_mod = OperationResolver.new(container)
       end
 

@@ -2,6 +2,8 @@
 
 require "dry/transaction/result_matcher"
 require "dry/transaction/stack"
+require "dry/transaction/run"
+require "dry/transaction/memoizer"
 
 module Dry
   module Transaction
@@ -20,22 +22,54 @@ module Dry
         }
         @operations = operations
         @stack = Stack.new(@steps)
+        @observation_memoizer = Memoizer.new(max_entries: memoizer_max_entries)
         subscribe(listeners) unless listeners.nil?
       end
 
       def call(input = nil, &block)
-        assert_step_arity
-
-        result = stack.(Success(input))
+        run = execute(input)
 
         if block
-          ResultMatcher.(result, &block)
+          ResultMatcher.(run.raw_result, &block)
         else
-          result.or { |step_failure|
-            # Unwrap the value from the StepFailure and return it directly
-            Failure(step_failure.value)
-          }
+          run.result
         end
+      end
+
+      # Executes the transaction and returns both the normal result and the
+      # reconciliation report for this run.
+      def call_with_report(input = nil)
+        run = execute(input)
+        [run.result, run.report]
+      end
+
+      # Executes the transaction and returns its Run object.
+      def run(input = nil)
+        execute(input)
+      end
+
+      # The most recent run on the current thread. Concurrent callers do not
+      # overwrite each other's observations.
+      def last_run
+        runs = Thread.current[:__dry_transaction_last_runs__]
+        runs && runs[object_id]
+      end
+
+      def last_report
+        last_run&.report
+      end
+
+      def report
+        last_report
+      end
+
+      def receipts
+        last_run ? last_run.receipts.dup : []
+      end
+
+      # @api private
+      def observation_memoizer
+        @observation_memoizer
       end
 
       def subscribe(listeners)
@@ -68,6 +102,32 @@ module Dry
 
       private
 
+      def execute(input)
+        assert_step_arity
+
+        run = Run.new(transaction: self, input: input)
+        raw_result = Run.with(run) { stack.(Success(input)) }
+
+        public_result = raw_result.or { |step_failure|
+          # Unwrap the value from the StepFailure and return it directly
+          Failure(step_failure.value)
+        }
+
+        run.finish(public_result, raw_result: raw_result)
+        remember_run(run)
+        run
+      end
+
+      def remember_run(run)
+        runs = (Thread.current[:__dry_transaction_last_runs__] ||= {})
+        runs[object_id] = run
+      end
+
+      def memoizer_max_entries
+        options = self.class.respond_to?(:transaction_options) ? self.class.transaction_options : {}
+        options[:max_cache_entries] || options[:cache_size] || 256
+      end
+
       def respond_to_missing?(name, _include_private = false)
         steps.any? { |step| step.name == name }
       end
@@ -88,7 +148,7 @@ module Dry
       def resolve_operation(step, **operations)
         if step.internal? && operations[step.name]
           operations[step.name]
-        elsif methods.include?(step.name) || private_methods.include?(step.name)
+        elsif local_step_method?(step.name)
           method(step.name)
         elsif operations[step.name].respond_to?(:call)
           operations[step.name]
@@ -97,6 +157,12 @@ module Dry
         else
           raise MissingStepError, step.name
         end
+      end
+
+      def local_step_method?(name)
+        return false unless methods.include?(name) || private_methods.include?(name)
+
+        method(name).owner != InstanceMethods
       end
 
       def assert_valid_step_args(step_args)
