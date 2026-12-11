@@ -7,6 +7,11 @@ Released: -
 - Add `*_INTEGRITY` configuration variables to set Subresource Integrity hashes for the API documentation resources, e.g. `SWAGGER_UI_CSS_INTEGRITY` ([issue #719][issue_719]).
 - Add support for Python 3.15 and drop support for Python 3.10.
 - Remove `fields.Number` and `fields.Mapping`.
+- Convert Pydantic-generated JSON Schemas to the OpenAPI 3.0 dialect when `OPENAPI_VERSION` is a 3.0.x version, so nullable fields, nullable unions and `const` values are expressed with the `nullable` keyword instead of 3.1-only type arrays and `null` union members.
+- Hoist Pydantic `$defs` into `components/schemas` without mutating the adapter output, so exporting the same application twice for different OpenAPI versions produces stable, order-independent documents.
+- Register nested Pydantic models under their own model names, shared once across every parent that references them, instead of duplicating them per parent; this keeps the size of large reference graphs and the cost of repeated exports bounded.
+- Make the order of generated security schemes deterministic instead of relying on the iteration order of an internal set.
+- Stop mutating the application-level `tags` list while generating the spec.
 
 [issue_719]: https://github.com/apiflask/apiflask/issues/719
 [issue_777]: https://github.com/apiflask/apiflask/issues/777

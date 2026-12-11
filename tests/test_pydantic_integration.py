@@ -628,14 +628,16 @@ class TestPydanticIntegration:
             spec = rv.get_json()
             schemas = spec['components']['schemas']
 
-            # The nested enum must be registered, not just referenced
-            assert 'PetQuery.PetCategory' in schemas
-            assert schemas['PetQuery.PetCategory']['enum'] == ['dog', 'cat']
+            # The nested enum must be registered, not just referenced. It is
+            # keyed by the model's bare name so the component is shared with
+            # any other parent model that uses the same enum.
+            assert 'PetCategory' in schemas
+            assert schemas['PetCategory']['enum'] == ['dog', 'cat']
 
             parameter = spec['paths']['/pets']['get']['parameters'][0]
             assert parameter['name'] == 'category'
             assert parameter['in'] == expected_in
-            assert parameter['schema']['$ref'] == '#/components/schemas/PetQuery.PetCategory'
+            assert parameter['schema']['$ref'] == '#/components/schemas/PetCategory'
 
     def test_enum_in_parameters_leaves_no_dangling_refs(self):
         """Test that a spec mixing body and parameter enums resolves every $ref."""
@@ -688,5 +690,12 @@ class TestPydanticIntegration:
 
             assert refs  # guard against the walk silently finding nothing
             assert sorted(set(refs) - defined) == []
-            assert 'PetQuery.PetCategory' in spec['components']['schemas']
-            assert 'PetIn.PetCategory' in spec['components']['schemas']
+            # The same nested enum shared by a parameter model and a body
+            # model is hoisted into a single component keyed by the enum's
+            # bare model name instead of being duplicated once per parent.
+            assert 'PetCategory' in spec['components']['schemas']
+            assert 'PetQuery.PetCategory' not in spec['components']['schemas']
+            assert 'PetIn.PetCategory' not in spec['components']['schemas']
+            shared_ref = '#/components/schemas/PetCategory'
+            body_schema = spec['components']['schemas']['PetIn']
+            assert body_schema['properties']['category'] == {'$ref': shared_ref}

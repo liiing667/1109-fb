@@ -132,6 +132,14 @@ Or:
 app.openapi_version = '3.0.2'
 ```
 
+When a 3.0.x version is selected, Pydantic and other 3.1-style schemas
+are converted to the OpenAPI 3.0 dialect: nullable fields use the
+`nullable` keyword instead of `type: ["string", "null"]`, and `null`
+members are removed from `oneOf`/`anyOf` unions. The same application
+can be exported repeatedly for either version; every export is built
+from an untouched copy of the schema, so the export order never changes
+the resulting document.
+
 !!! warning "Version >= 0.4.0"
 
     This configuration variable was added in the [version 0.4.0](/changelog/#version-040).

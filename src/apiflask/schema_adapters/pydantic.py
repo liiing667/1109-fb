@@ -244,6 +244,12 @@ class PydanticAdapter(SchemaAdapter):
         Uses Pydantic's ref_template to generate OpenAPI-compliant $ref paths.
         Nested models in $defs should be extracted and registered separately
         at the components/schemas level.
+
+        The returned schema follows the OpenAPI 3.1 / JSON Schema 2020-12
+        dialect (e.g. ``type: ["string", "null"]`` for nullable fields).
+        OpenAPI 3.0 conversion is performed by
+        :class:`apiflask.openapi_adapters.OpenAPIHelper` when the document is
+        assembled, keeping this method pure and independent of export order.
         """
         try:
             # Generate schema name for use in ref_template

@@ -1,3 +1,5 @@
+import copy
+
 import pytest
 from marshmallow import Schema, fields, validate
 
@@ -121,6 +123,41 @@ class TestOpenAPIHelper:
 
         parameters = helper.schema_to_parameters(schema, location='query')
         assert parameters[0]['schema'] == expected
+
+    def test_apply_openapi_version_returns_independent_copy(self):
+        """Conversion must never mutate the schema it receives."""
+        schema = {
+            'type': 'object',
+            '$defs': {'Inner': {'type': 'string'}},
+            'properties': {'name': {'type': ['string', 'null']}},
+        }
+        original = copy.deepcopy(schema)
+
+        helper_30 = OpenAPIHelper('3.0.3')
+        converted = helper_30.apply_openapi_version(schema)
+        assert converted['properties']['name'] == {
+            'type': 'string',
+            'nullable': True,
+        }
+        assert '$defs' not in converted
+        # input schema is untouched and can be exported again for 3.1
+        assert schema == original
+
+        helper_31 = OpenAPIHelper('3.1.0')
+        again = helper_31.apply_openapi_version(schema)
+        assert again == original
+        assert again is not schema
+
+    def test_apply_openapi_version_handles_nullable_union(self):
+        helper = OpenAPIHelper('3.0.3')
+        schema = {
+            'anyOf': [{'type': 'string'}, {'type': 'integer'}, {'type': 'null'}]
+        }
+        converted = helper.apply_openapi_version(schema)
+        assert converted['nullable'] is True
+        assert {'type': 'null'} not in converted['anyOf']
+        assert {'type': 'string'} in converted['anyOf']
+        assert {'type': 'integer'} in converted['anyOf']
 
     def test_schema_to_parameters_query(self):
         """Test schema_to_parameters for query parameters."""

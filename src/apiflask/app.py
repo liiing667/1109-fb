@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import inspect
 import re
 import typing as t
@@ -44,7 +45,7 @@ from .openapi import (
     get_security_and_security_schemes,
     get_tag,
 )
-from .openapi_adapters import OpenAPIHelper, extract_pydantic_defs, get_unique_schema_name
+from .openapi_adapters import OpenAPIHelper, get_unique_schema_name
 from .route import route_patch
 from .scaffold import APIScaffold
 from .schema_adapters import registry
@@ -749,8 +750,10 @@ class APIFlask(APIScaffold, Flask):
         if tags is not None:
             # convert simple tags list into standard OpenAPI tags
             if isinstance(tags[0], str):
-                for index, tag_name in enumerate(tags):
-                    tags[index] = {'name': tag_name}  # type: ignore
+                # build a new list instead of mutating self.tags in place,
+                # otherwise the first spec export changes the app-level tags
+                # and every later export starts from different input
+                tags = [{'name': tag_name} for tag_name in tags]  # type: ignore
         else:
             tags: list[dict[str, t.Any]] = []  # type: ignore
             if self.config['AUTO_TAGS']:
@@ -824,8 +827,13 @@ class APIFlask(APIScaffold, Flask):
                         _update_auth_info(auth)
 
         # only base authentications have a schema, multiple authentication consists of base
-        # authentications
-        base_auths = [auth for auth in self._auths if isinstance(auth, _AuthBase)]
+        # authentications. Sort by name so the component order is deterministic
+        # across exports; iterating the set directly made the generated document
+        # depend on hash randomization and on the order the specs were exported.
+        base_auths = sorted(
+            (auth for auth in self._auths if isinstance(auth, _AuthBase)),
+            key=lambda auth: auth.name,
+        )
         return [security_schema.name for security_schema in base_auths], [
             security_schema for security_schema in base_auths
         ]
@@ -857,6 +865,9 @@ class APIFlask(APIScaffold, Flask):
         # Track registered schema classes to avoid duplicates
         # Maps schema class id to registered name
         registered_schema_classes: dict[int, str] = {}
+        # Track component names produced from Pydantic $defs so nested models
+        # shared by several parent models are registered only once per export
+        self._registered_pydantic_names: dict[str, str] = {}
 
         kwargs: dict = {}
         if self.servers:
@@ -1015,7 +1026,10 @@ class APIFlask(APIScaffold, Flask):
                     try:
                         # Use schema_to_parameters for proper handling of different schema types
                         schema_params = self._openapi_helper.schema_to_parameters(
-                            schema, location=location, spec=spec
+                            schema,
+                            location=location,
+                            spec=spec,
+                            registered_names=self._registered_pydantic_names,
                         )
                         parameters.extend(schema_params)
                     except Exception:
@@ -1409,17 +1423,24 @@ class APIFlask(APIScaffold, Flask):
                     # For marshmallow, pass the schema object to MarshmallowPlugin
                     spec.components.schema(schema_name, schema=schema_obj)
                 else:
-                    # For other schema types (Pydantic, etc), convert to dict first
+                    # For other schema types (Pydantic, etc), convert to dict
+                    # first. The helper hoists nested $defs into components,
+                    # rewrites refs and applies the OpenAPI 3.0 conversion on
+                    # copies, so repeated exports never mutate each other and
+                    # nested models shared by several parents are registered
+                    # only once.
                     schema_dict = self._openapi_helper.schema_to_json_schema(schema_obj)
-
-                    # Extract and register nested $defs (for Pydantic)
-                    nested_defs = extract_pydantic_defs(schema_dict, schema_name)
-                    for nested_name, nested_schema in nested_defs.items():
-                        if nested_name not in spec.components.schemas:
-                            spec.components.schema(nested_name, nested_schema)
-
-                    # Register the main schema
-                    spec.components.schema(schema_name, schema_dict)
+                    schema_ref = self._openapi_helper.register_pydantic_schema(
+                        spec,
+                        schema_dict,
+                        schema_name,
+                        registered_names=self._registered_pydantic_names,
+                    )
+                    # Record the class mapping before returning so later uses
+                    # of the same model reuse this component instead of
+                    # registering a suffixed duplicate.
+                    registered_schema_classes[schema_class_id] = schema_name
+                    return schema_ref
             except Exception:
                 # Fallback: try to register as-is
                 spec.components.schema(schema_name, schema=schema_obj)
@@ -1485,8 +1506,12 @@ class APIFlask(APIScaffold, Flask):
                 # Convert schema class to instance, then to full JSON schema
                 # Use schema_to_json_schema to get complete schema with properties
                 base_schema_spec = self._openapi_helper.schema_to_json_schema(base_schema)
+                # Normalize for the configured OpenAPI version (e.g. nullable
+                # style) on a copy so the adapter output stays reusable across
+                # repeated exports.
+                base_schema_spec = self._openapi_helper.apply_openapi_version(base_schema_spec)
             elif isinstance(base_schema, dict):
-                base_schema_spec = base_schema
+                base_schema_spec = copy.deepcopy(base_schema)
             else:
                 raise TypeError(_bad_schema_message)
             if data_key not in base_schema_spec['properties']:  # type: ignore
@@ -1531,7 +1556,10 @@ class APIFlask(APIScaffold, Flask):
         """
         # Use openapi_helper to convert headers schema to parameters
         header_params = self._openapi_helper.schema_to_parameters(
-            headers_schema, location='headers', spec=spec
+            headers_schema,
+            location='headers',
+            spec=spec,
+            registered_names=self._registered_pydantic_names,
         )
         headers = {header['name']: header for header in header_params}
         for header in headers.values():
