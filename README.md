@@ -1828,6 +1828,47 @@ params do
 end
 ```
 
+#### `alternative_choice`
+
+Use `alternative_choice` when a contract accepts exactly one of several
+identifier fields, especially inside an Array of batch rows. Unlike
+`exactly_one_of`, an explicit empty string or `nil` is treated as no choice
+rather than as a selected field. Each Array element is resolved independently,
+so an empty field in one row never inherits a value from another row.
+
+A parent selection can provide the default for rows that omit the selected
+field. The parent Hash may name the field directly or use one of the
+`selected`, `choice`, `kind` or `mechanism` keys. `providers` are called only
+for the selected parent field when that field has no value; the other
+provider is not called.
+
+```ruby
+params do
+  optional :default_choice, type: Hash do
+    optional :selected, type: String
+    optional :handler_number, type: String
+    optional :internal_registration_number, type: String
+  end
+
+  requires :items, type: Array do
+    optional :handler_number, type: String
+    optional :internal_registration_number, type: String
+    alternative_choice :handler_number, :internal_registration_number,
+                        parent: :default_choice,
+                        providers: {
+                          handler_number: -> { HandlerNumberService.default },
+                          internal_registration_number: -> { InternalRegistrationNumberService.default }
+                        }
+  end
+end
+```
+
+A row with one real field and an explicitly empty alternative is accepted.
+A row with no effective choice or with more than one real choice raises a
+validation error whose parameter path includes the Array index and field
+name. Existing `type` coercions run before this validator, so invalid typed
+values still produce the normal coercion error.
+
 #### Nested `mutually_exclusive`, `exactly_one_of`, `at_least_one_of`, `all_or_none_of`
 
 All of these methods can be used at any nested level.

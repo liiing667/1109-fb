@@ -20,6 +20,7 @@
 * [#3098](https://github.com/ruby-grape/grape/pull/3098): Look up the header versioner's vendor pattern once, when it is built - [@ericproulx](https://github.com/ericproulx).
 * [#3101](https://github.com/ruby-grape/grape/pull/3101): Run the test workflow on pushes to master only, not twice for a pull request's branch - [@dblock](https://github.com/dblock).
 * [#3115](https://github.com/ruby-grape/grape/pull/3115): Run the Duel benchmarks under ZJIT as well as YJIT - [@dblock](https://github.com/dblock).
+* Add `alternative_choice` parameter validator for blank-aware one-of fields in Array groups, with isolated per-row resolution and lazy parent defaults.
 * Your contribution here.
 
 #### Fixes

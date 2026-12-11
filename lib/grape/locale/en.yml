@@ -6,6 +6,8 @@ en:
       messages:
         all_or_none: 'provide all or none of parameters'
         at_least_one: 'are missing, at least one parameter must be provided'
+        alternative_choice_conflict: 'select only one alternative identifier'
+        alternative_choice_missing: 'must provide one alternative identifier'
         blank: 'is empty'
         coerce: 'is invalid'
         exactly_one: 'are missing, exactly one parameter must be provided'

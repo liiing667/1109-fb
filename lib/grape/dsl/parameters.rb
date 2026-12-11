@@ -152,6 +152,23 @@ module Grape
         end
       end
 
+      # Declares a coordinated one-of contract for alternative fields, usually
+      # inside an Array scope. Unlike the built-in group validators, an explicit
+      # blank is not a selected value, each Array element is resolved separately,
+      # and a parent selection can supply the default for an omitted field.
+      #
+      # @param attrs [Array<Symbol, String>] the alternative field names
+      # @param parent [Symbol, String, nil] key of the parent selection Hash in
+      #   the root request parameters
+      # @param providers [Hash<Symbol, #call>, nil] lazy values keyed by field
+      #   name, called only for the selected parent field when it has no value
+      # @param message [String, Symbol, nil] custom message when no choice is effective
+      # @param conflict_message [String, Symbol, nil] custom message when several choices are effective
+      def alternative_choice(*attrs, parent: nil, providers: nil, message: nil, conflict_message: nil)
+        options = { parent:, providers:, message:, conflict_message: }.compact
+        validates(param_names(attrs), alternative_choice: options.merge(value: true))
+      end
+
       # Define a block of validations which should be applied if and only if
       # the given parameter is present. The parameters are not nested.
       # @param attrs [Array<Symbol, Hash>] the parameters which, if present (or
