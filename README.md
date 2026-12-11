@@ -175,6 +175,37 @@ Time.previous_business_day(saturday) #=> "Fri Aug 8, 18:00:00, 2014"
 Time.previous_business_day(monday) #=> "Mon Aug 11, 18:00:00, 2014"
 ```
 
+## Pause-aware SLA replay
+
+The core business-hour helpers remain unchanged.  For cases with suspension
+records and versioned duty calendars, `BusinessTime::Pause` adds an
+interval-based ledger:
+
+- `CalendarVersion` expands local recurring windows in an IANA time zone and
+  subtracts finite closure exceptions.  Queries walk the requested date range
+  and return only the resulting work intervals; multi-year ranges do not
+  iterate minute-by-minute.
+- `CalendarRegistry` selects a version by its real validity interval.  A case
+  stores its acceptance-time `calendar_version_id`, so publishing a new
+  calendar changes only cases accepted after the new version becomes valid.
+- `PauseRecord` rows are scoped by `case_id`; overlapping or repeated pause
+  deliveries are merged with `Interval.union` before scheduling.  Another
+  user's pause for a different case can never extend the target case.
+- `SlaCalculator` reconciles the original promised deadline, merged pause
+  extension, completed work, remaining work after resume, and the restarted
+  projection from serialized records.
+- `NotificationReplayer` checks each notification against the frozen effective
+  deadline and deduplicates repeated deliveries by idempotency key.
+
+A deterministic cross-week/DST case, unpaused control, cross-user pause,
+calendar-version split, stale early overdue notice, reminder, final notice,
+and JSON restart are exercised by:
+
+```sh
+bundle exec ruby examples/pause_case_replay.rb
+bundle exec rake test
+```
+
 ## Rails generator
 
 ```sh

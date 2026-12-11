@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com//), and thi
 ## [Unreleased] - TBD
 
 - Add Ruby 4.0 to build matrix ([#238])
+- Add `BusinessTime::Pause` interval ledger for case pauses, versioned calendars, restart replay, and notification reconciliation; existing business-hour/day paths are unchanged.
 
 ## [0.13.0] - 2022-06-26
 
