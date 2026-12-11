@@ -13,6 +13,12 @@ To be released
 - Fix `InheritanceQuerySet.iterator()` to stop fetching the entire table (GH-#655)
 - Stop `FieldTracker` scanning every concrete field on each assignment made by
   `Model.__init__`; the result was discarded until the tracker was initialised (GH-#655)
+- Stop `FieldTracker` lazily loading columns deferred through ``only()``/``defer()``
+  while building tracker state. Saving a partially loaded instance no longer issues
+  one query per unseen column (an N+1 across a batch) nor records database values the
+  application never observed as its baseline; unseen columns stay deferred and keep
+  their independently updated value. A failed ``save()``/``refresh_from_db()`` also
+  leaves the previous baseline intact so the same object can be retried.
 
 5.0.0 (2024-09-01)
 ------------------

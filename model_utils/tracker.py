@@ -209,7 +209,19 @@ class FieldsContext:
 
         If any field has no more occurrences in shared state, this field is
         being reset by tracker.
+
+        The reset is skipped when the wrapped block raised: a failed
+        ``save()``/``refresh_from_db()`` must not discard the pre-operation
+        baseline, otherwise retrying the same object would no longer report
+        (and persist) the pending changes.
         """
+        if exc_type is not None:
+            for f in self.fields:
+                self.state[f] -= 1
+                if self.state[f] == 0:
+                    del self.state[f]
+            return
+
         reset_fields = []
         for f in self.fields:
             self.state[f] -= 1
@@ -245,6 +257,23 @@ class FieldInstanceTracker:
     def deferred_fields(self) -> set[str]:
         return self.instance.get_deferred_fields()
 
+    def materialized_fields(self, fields: Iterable[str]) -> list[str]:
+        """
+        Return the tracked fields whose value is actually present on the
+        instance.
+
+        A column loaded through ``only()``/``defer()`` and never accessed is
+        absent from the instance ``__dict__`` and must not be fetched just to
+        build tracker state: doing so both issued a lazy SELECT per field
+        (N+1 queries when processing many objects) and made the tracker claim
+        it had observed values the application never read.
+        """
+        return [
+            field
+            for field in fields
+            if self.field_map[field] in self.instance.__dict__
+        ]
+
     def get_field_value(self, field: str) -> Any:
         return getattr(self.instance, self.field_map[field])
 
@@ -254,7 +283,12 @@ class FieldInstanceTracker:
         elif fields is None:
             self.saved_data = self.current()
         else:
-            self.saved_data.update(**self.current(fields=fields))
+            # Only fields materialized on the instance participate in the
+            # baseline; still-deferred columns keep whatever baseline they
+            # had (often none) instead of being pulled from the database.
+            self.saved_data.update(
+                **self.current(fields=self.materialized_fields(fields))
+            )
 
         # preventing mutable fields side effects
         for field, field_value in self.saved_data.items():
@@ -263,14 +297,8 @@ class FieldInstanceTracker:
     def current(self, fields: Iterable[str] | None = None) -> dict[str, Any]:
         """Returns dict of current values for all tracked fields"""
         if fields is None:
-            deferred_fields = self.deferred_fields
-            if deferred_fields:
-                fields = [
-                    field for field in self.fields
-                    if self.field_map[field] not in deferred_fields
-                ]
-            else:
-                fields = self.fields
+            # Never trigger lazy loads: restrict to materialized fields.
+            fields = self.materialized_fields(self.fields)
 
         return {f: self.get_field_value(f) for f in fields}
 

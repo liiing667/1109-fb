@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
+from unittest import mock
 
 import pytest
 from django.core.cache import cache
@@ -303,6 +304,129 @@ class FieldTrackerMultipleInstancesTests(TestCase):
 
         for instance in queryset:
             instance.name
+
+
+class FieldTrackerDeferredSaveTests(TestCase):
+    """FieldTracker must stay honest for instances loaded with only()/defer()."""
+
+    def test_save_does_not_fetch_or_absorb_unseen_deferred_columns(self) -> None:
+        instance = Tracked.objects.create(name='old', number=1, mutable=[1])
+
+        # The editor only materialises id and name; number is read once and
+        # mutable is never read at all.
+        editor = Tracked.objects.only('id', 'name').get(pk=instance.pk)
+        self.assertEqual(editor.number, 1)  # explicit read undeferrs `number`
+        self.assertIn('mutable', editor.get_deferred_fields())
+
+        # Another process updates the deferred columns independently.
+        Tracked.objects.filter(pk=instance.pk).update(number=2, mutable=[9])
+
+        # The user overrides a loaded field for the first time and saves.
+        editor.name = 'user value'
+        with self.assertNumQueries(1):  # only the UPDATE, no lazy SELECTs
+            editor.save()
+
+        self.assertIn('mutable', editor.get_deferred_fields())
+        # The tracker never pretends to have observed the unseen column...
+        self.assertNotIn('mutable', editor.tracker.saved_data)
+        # ...while the value it genuinely observed remains the baseline.
+        self.assertEqual(editor.tracker.saved_data['number'], 1)
+        self.assertEqual(editor.tracker.changed(), {})
+
+        # Persistence: the unseen column keeps the independent update, the
+        # user override and the explicitly-read (materialized) column are
+        # written back.
+        reloaded = Tracked.objects.get(pk=instance.pk)
+        self.assertEqual(reloaded.name, 'user value')
+        self.assertEqual(reloaded.number, 1)
+        self.assertEqual(reloaded.mutable, [9])
+
+    def test_first_view_of_never_seen_column_uses_current_database_value(self) -> None:
+        instance = Tracked.objects.create(name='old', number=1, mutable=[1])
+        editor = Tracked.objects.only('id', 'name').get(pk=instance.pk)
+
+        Tracked.objects.filter(pk=instance.pk).update(mutable=[7])
+
+        # First-ever view fetches the current database value (a single SELECT)
+        # and establishes it as the baseline instead of flagging a phantom
+        # change against a value that was never observed.
+        with self.assertNumQueries(1):
+            self.assertEqual(editor.mutable, [7])
+        self.assertFalse(editor.tracker.has_changed('mutable'))
+        self.assertEqual(editor.tracker.previous('mutable'), [7])
+
+    def test_partial_refresh_touches_only_requested_fields(self) -> None:
+        instance = Tracked.objects.create(name='old', number=1, mutable=[1])
+        editor = Tracked.objects.only('id', 'name').get(pk=instance.pk)
+
+        Tracked.objects.filter(pk=instance.pk).update(number=2, mutable=[9])
+        editor.refresh_from_db(fields=['number'])
+
+        self.assertIn('mutable', editor.get_deferred_fields())
+        self.assertEqual(editor.tracker.previous('number'), 2)
+
+        editor.refresh_from_db()
+        self.assertEqual(editor.get_deferred_fields(), set())
+        self.assertEqual(editor.tracker.changed(), {})
+
+    def test_failed_save_keeps_baseline_so_the_retry_still_persists_changes(self) -> None:
+        instance = Tracked.objects.create(name='old', number=1, mutable=[1])
+        editor = Tracked.objects.only('id', 'name').get(pk=instance.pk)
+        editor.name = 'retry me'
+        self.assertEqual(editor.tracker.changed(), {'name': 'old'})
+
+        with mock.patch.object(
+            Tracked,
+            'save_base',
+            autospec=True,
+            side_effect=RuntimeError('database outage'),
+        ):
+            with self.assertRaises(RuntimeError):
+                editor.save()
+
+        # The pre-failure baseline survives, so the change is still reported...
+        self.assertEqual(editor.tracker.changed(), {'name': 'old'})
+        # ...and a successful retry persists it and clears the tracker.
+        editor.save()
+        self.assertEqual(editor.tracker.changed(), {})
+        self.assertEqual(Tracked.objects.get(pk=instance.pk).name, 'retry me')
+
+    def test_batch_processing_does_not_re_fetch_hidden_columns_per_object(self) -> None:
+        for i in range(100):
+            Tracked.objects.create(name=f'item {i}', number=i, mutable=[i])
+
+        # One SELECT to load the batch, then exactly one UPDATE per object and
+        # no per-object lazy fetch of the hidden number/mutable columns.
+        with self.assertNumQueries(101):
+            instances = list(Tracked.objects.only('id', 'name').all())
+            for instance in instances:
+                instance.name = f'{instance.name} edited'
+                instance.save()
+
+        for instance in instances:
+            self.assertEqual(instance.get_deferred_fields(), {'number', 'mutable'})
+            # Diagnostic state grows with the fields actually loaded, never
+            # with the un-displayed columns.
+            self.assertEqual(set(instance.tracker.saved_data), {'id', 'name'})
+
+        reloaded = Tracked.objects.order_by('pk').first()
+        self.assertEqual(reloaded.name, 'item 0 edited')
+        self.assertEqual(reloaded.number, 0)
+        self.assertEqual(reloaded.mutable, [0])
+
+    def test_full_object_entry_point_remains_unchanged(self) -> None:
+        instance = Tracked.objects.create(name='old', number=1, mutable=[1])
+        full = Tracked.objects.get(pk=instance.pk)
+
+        self.assertEqual(full.get_deferred_fields(), set())
+        full.name = 'full edit'
+        self.assertEqual(full.tracker.changed(), {'name': 'old'})
+        full.save()
+        self.assertEqual(full.tracker.changed(), {})
+        self.assertEqual(
+            set(full.tracker.saved_data),
+            {'id', 'name', 'number', 'mutable'},
+        )
 
 
 class FieldTrackedModelCustomTests(FieldTrackerCommonMixin, TestCase):
