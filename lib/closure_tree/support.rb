@@ -191,6 +191,61 @@ module ClosureTree
       path
     end
 
+    # Columns that define a node's identity. Two path segments can only be
+    # considered "the same directory" when these match. Everything else (a
+    # default classification, a description, …) is creation-only data and must
+    # never influence selection of an already-persisted node.
+    def identity_columns
+      columns = [name_column.to_s]
+      columns << inheritance_column.to_s if has_inheritance_column?
+      columns.concat(scope_columns.map(&:to_s))
+      columns.uniq
+    end
+
+    # Like #build_ancestry_attr_path, but every emitted segment only carries
+    # identity columns. This is what powers find-by-path selection, so a batch
+    # default classification can't overflow into, and reject, pre-existing
+    # nodes that share the same name/type/scope identity.
+    def build_identity_attr_path(path, attributes = {})
+      path = path.is_a?(Array) ? path.dup : [path]
+      return path if path.first.is_a?(Hash)
+
+      attributes = attributes.with_indifferent_access
+      if subclass? && has_inheritance_column?
+        attributes[inheritance_column] ||= sti_name
+      end
+      identity = attributes.slice(*identity_columns)
+      path.map { |ea| identity.merge(name_column => ea) }
+    end
+
+    # Walks +attr_path+ segment by segment, reusing every node that already
+    # exists (matched on identity columns only) and creating only the missing
+    # tail. The walk runs under a single advisory lock and a single database
+    # transaction, so concurrent batches converge on one shared node per
+    # segment and a failure on a later segment rolls the whole batch back,
+    # leaving no partial tree behind.
+    def find_or_create_by_path(path, attributes, parent)
+      attr_path = build_ancestry_attr_path(path, attributes)
+      return parent if attr_path.empty?
+
+      with_advisory_lock(parent) do
+        transaction do
+          attr_path.reduce(parent) do |current, segment_attrs|
+            identity = segment_attrs.with_indifferent_access.slice(*identity_columns)
+            # Re-check inside the lock: a concurrent worker may have committed
+            # this segment after the caller's last read.
+            existing =
+              if current
+                current.children.where(identity).first
+              else
+                model_class.roots.where(identity).first
+              end
+            existing || create_path_segment(current, segment_attrs)
+          end
+        end
+      end
+    end
+
     def scoped_attributes(scope, attributes, target_table = model_class.table_name)
       table_prefixed_attributes = attributes.transform_keys do |column_name|
         "#{target_table}.#{column_name}"
@@ -229,6 +284,22 @@ module ClosureTree
 
     def create!(model_class, attributes)
       create(model_class, attributes).tap(&:save!)
+    end
+
+    # Creates one path segment as a child of +parent+ (or a root when +parent+
+    # is nil). The STI class is resolved from the segment's own type column,
+    # which keeps heterogeneous (mixed-class) paths working. All non-identity
+    # attributes on the segment, such as its classification, are persisted on
+    # the new node but are irrelevant to identity lookups.
+    private def create_path_segment(parent, attributes)
+      node = create(model_class, attributes)
+      node._ct_skip_cycle_detection!
+      if parent
+        parent.children << node
+      else
+        node.save!
+      end
+      node
     end
 
     def scope_columns

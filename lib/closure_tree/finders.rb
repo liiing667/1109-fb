@@ -5,6 +5,12 @@ module ClosureTree
     extend ActiveSupport::Concern
 
     # Find a descendant node whose +ancestry_path+ will be ```self.ancestry_path + path```
+    #
+    # Selection always follows the node *identity* (the name column, the STI
+    # type and any +:scope+ columns). Other attributes (such as a default
+    # classification) are never used to reject an otherwise matching, already
+    # persisted node, so a request can't "spill over" into a different branch
+    # just because its extra attributes don't line up.
     def find_by_path(path, attributes = {})
       return self if path.empty?
 
@@ -12,28 +18,14 @@ module ClosureTree
     end
 
     # Find or create a descendant node whose +ancestry_path+ will be ```self.ancestry_path + path```
+    #
+    # Existing nodes are matched by their identity attributes only. Extra
+    # attributes are applied exclusively to the segments that have to be
+    # created, and the whole walk runs inside one advisory lock and one
+    # database transaction, so a failure on a later segment rolls the whole
+    # batch back instead of leaving a partial tree behind.
     def find_or_create_by_path(path, attributes = {})
-      subpath = _ct.build_ancestry_attr_path(path, attributes)
-      return self if subpath.empty?
-
-      found = find_by_path(subpath, attributes)
-      return found if found
-
-      attrs = subpath.shift
-      _ct.with_advisory_lock(self) do
-        # shenanigans because children.create is bound to the superclass
-        # (in the case of polymorphism):
-        child = children.where(attrs).first || begin
-          # Support STI creation by using base_class:
-          _ct.create(self.class, attrs).tap do |ea|
-            # We know that there isn't a cycle, because we just created it, and
-            # cycle detection is expensive when the node is deep.
-            ea._ct_skip_cycle_detection!
-            children << ea
-          end
-        end
-        child.find_or_create_by_path(subpath, attributes)
-      end
+      _ct.find_or_create_by_path(path, attributes, self)
     end
 
     def find_all_by_generation(generation_level)
@@ -183,7 +175,7 @@ module ClosureTree
       def find_by_path(path, attributes = {}, parent_id = nil)
         return nil if path.blank?
 
-        path = _ct.build_ancestry_attr_path(path, attributes)
+        path = _ct.build_identity_attr_path(path, attributes)
         return _ct.find_by_large_path(path, attributes, parent_id) if path.size > _ct.max_join_tables
 
         scope = where(path.pop)
@@ -204,17 +196,11 @@ module ClosureTree
       end
 
       # Find or create nodes such that the +ancestry_path+ is +path+
+      #
+      # See the instance-level +#find_or_create_by_path+ for the identity-based
+      # selection, single-transaction and advisory-lock guarantees.
       def find_or_create_by_path(path, attributes = {})
-        attr_path = _ct.build_ancestry_attr_path(path, attributes)
-        find_by_path(attr_path) || begin
-          root_attrs = attr_path.shift
-          _ct.with_advisory_lock do
-            # shenanigans because find_or_create can't infer that we want the same class as this:
-            # Note that roots will already be constrained to this subclass (in the case of polymorphism):
-            root = roots.where(root_attrs).first || _ct.create!(self, root_attrs)
-            root.find_or_create_by_path(attr_path)
-          end
-        end
+        _ct.find_or_create_by_path(path, attributes, nil)
       end
     end
   end

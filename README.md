@@ -196,6 +196,33 @@ child = Label.find_or_create_by_path([
 ])
 ```
 
+#### Identity-based selection and classification attributes
+
+When a path is provided as an array of strings, any extra attributes (for example a
+default `category` for an archive directory) are applied **only to the segments that
+have to be created**. Selection of an already-persisted node follows the node's
+*identity* only: its name column, its STI type, and any `:scope` columns. A batch
+classification therefore never "overflows" into an existing directory, never rejects
+an otherwise matching node, and never creates a same-named sibling with a different
+classification:
+
+```ruby
+ArchiveDirectory.find_or_create_by_path(%w[2026 finance invoices], category: 'warm')
+
+# Reuses the existing three nodes; their categories stay "warm" — no duplicate nodes:
+leaf = ArchiveDirectory.find_or_create_by_path(%w[2026 finance invoices], category: 'cold')
+leaf.self_and_ancestors.map(&:category) #=> ["warm", "warm", "warm"]
+```
+
+Per-segment attribute hashes still override the batch attributes for that specific
+segment when it is created, and STI type remains part of the identity, so two nodes
+with the same name but different types stay distinct.
+
+The whole walk runs under a single advisory lock and a single database transaction.
+Concurrent batches converge on one shared node per path segment, and if a later
+segment fails to save, every node created earlier in the same batch is rolled back,
+leaving no partial tree behind (pre-existing nodes are of course preserved).
+
 ### Moving nodes around the tree
 
 Nodes can be moved around to other parents, and closure_tree moves the node's descendancy to the

@@ -684,18 +684,19 @@ module TagExamples
       assert_nil parent.find_by_path(%w[child larvae])
     end
 
-    define_method 'test_respects attribute hashes with both selection and creation' do
+    define_method 'test_non_identity attributes do not reject an existing node' do
       grandparent = @tag_class.find_or_create_by_path([
                                                         { name: 'grandparent', title: 'Nonnie' }
                                                       ])
 
-      expected_title = 'something else'
-      attrs = { title: expected_title }
       existing_title = grandparent.title
-      new_grandparent = @tag_class.find_or_create_by_path(%w[grandparent], attrs)
-      refute_equal grandparent, new_grandparent
-      assert_equal expected_title, new_grandparent.title
+      # The batch's default "classification" (title) must not spill over into
+      # selection: the existing grandparent is matched by its name identity and
+      # reused, instead of creating a same-named sibling for the other title.
+      found_grandparent = @tag_class.find_or_create_by_path(%w[grandparent], title: 'something else')
+      assert_equal grandparent, found_grandparent
       assert_equal existing_title, grandparent.reload.title
+      assert_equal 1, @tag_class.where(name: 'grandparent').count
     end
 
     define_method 'test_creates hierarchy with given attribute' do
