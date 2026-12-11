@@ -183,7 +183,7 @@ class GlobalLocatorTest < ActiveSupport::TestCase
 
   test 'by many GIDs of a UUID pk class with ignore missing' do
     gids_to_locate = [ @uuid_pk_model, PersonUuid.new(Person::HARDCODED_ID_FOR_MISSING_PERSON), @uuid_pk_model ]
-    expected = [ @uuid_pk_model, @uuid_pk_model ]
+    expected = [ @uuid_pk_model, nil, @uuid_pk_model ]
     assert_equal expected, GlobalID::Locator.locate_many(gids_to_locate.map(&:to_gid), ignore_missing: true)
   end
 

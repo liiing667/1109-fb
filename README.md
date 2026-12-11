@@ -179,6 +179,21 @@ GlobalID::Locator.locate_many gids
 
 Note the order is maintained in the returned results.
 
+Duplicate Global IDs are looked up only once per model class, while still
+appearing as many times as they were passed in the returned array. With
+`:ignore_missing`, records that no longer exist come back as `nil` entries in
+their original positions, so the result keeps the same length as the input and
+each entry can be matched back to its checklist item.
+
+When a list grows large, pass `:batch_size` to cap how many ids are sent in a
+single query per model class. The number of SQL round trips then stays
+proportional to the distinct model classes and their number of batches instead
+of growing with the total number of items:
+
+```ruby
+GlobalID::Locator.locate_many gids, batch_size: 1000
+```
+
 ### Options
 
 Either `GlobalID::Locator.locate` or `GlobalID::Locator.locate_many` supports a hash of options as second parameter. The supported options are:
@@ -187,7 +202,11 @@ Either `GlobalID::Locator.locate` or `GlobalID::Locator.locate_many` supports a 
   The same structure you would pass into an `includes` method of Active Record.
   See [Active Record eager loading associations](https://guides.rubyonrails.org/active_record_querying.html#eager-loading-associations).
   If present, `locate` or `locate_many` will eager load all the relationships specified here.
-  Note: It only works if all the GIDs Models have those relationships.
+  Note: A plain Symbol, Array or nested Hash only works if all the GIDs Models
+  have those relationships. To eager load relationships that exist on only some
+  of the mixed types, pass a Hash keyed by model classes or modules; each value
+  is then applied solely to records of the matching class (or its subclasses),
+  e.g. `includes: { BodyDocument => :attachments }`.
 * `:only` - A class, module, or Array of classes and/or modules that are
   allowed to be located.  Passing one or more classes limits instances of returned
   classes to those classes or their subclasses.  Passing one or more modules in limits
@@ -197,6 +216,10 @@ Either `GlobalID::Locator.locate` or `GlobalID::Locator.locate_many` supports a 
   ids extracted from the GIDs. In Active Record (and other data stores following the same pattern),
   `#find` will raise an exception if a named ID can't be found. When you set this option to `true`,
   we will use `#where(id: ids)` instead, which does not raise on missing records.
+  Missing records are returned as `nil` in their original positions.
+* `:batch_size` (Only for `locate_many`) - The maximum number of ids sent in a
+  single query per model class. Defaults to no batching, i.e. one query per
+  model class.
 
 ### Custom App Locator
 

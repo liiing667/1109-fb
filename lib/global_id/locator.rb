@@ -27,6 +27,10 @@ class GlobalID
       #   The same structure you would pass into a +includes+ method of Active Record.
       #   If present, locate will load all the relationships specified here.
       #   See https://guides.rubyonrails.org/active_record_querying.html#eager-loading-associations.
+      #   A Hash keyed by model classes (or modules) may be passed when locating
+      #   GIDs of mixed types: each value is then only applied to records of the
+      #   matching class (or its subclasses), so types without the relationship
+      #   are never asked to eager load it.
       # * <tt>:only</tt> - A class, module or Array of classes and/or modules that are
       #   allowed to be located.  Passing one or more classes limits instances of returned
       #   classes to those classes or their subclasses.  Passing one or more modules in limits
@@ -91,7 +95,11 @@ class GlobalID
       #   The same structure you would pass into a includes method of Active Record.
       #   @see https://guides.rubyonrails.org/active_record_querying.html#eager-loading-associations
       #   If present, locate_many will load all the relationships specified here.
-      #   Note: It only works if all the gids models have that relationships.
+      #   A Hash keyed by model classes (or modules) scopes each eager load to
+      #   the matching class (or its subclasses), which makes it possible to
+      #   eager load relationships that only exist on some of the mixed types
+      #   in the list. A plain Symbol, Array or nested Hash is still applied to
+      #   every located class.
       # * <tt>:only</tt> - A class, module or Array of classes and/or modules that are
       #   allowed to be located.  Passing one or more classes limits instances of returned
       #   classes to those classes or their subclasses.  Passing one or more modules in limits
@@ -101,6 +109,13 @@ class GlobalID
       #   ids extracted from the GIDs. In Active Record (and other data stores following the same pattern),
       #   #find will raise an exception if a named ID can't be found. When you set this option to true,
       #   we will use #where(id: ids) instead, which does not raise on missing records.
+      #   Missing records are returned as +nil+ entries so the returned array keeps
+      #   the same length and order as the GIDs that were located, letting callers
+      #   tell exactly which checklist item is gone.
+      # * <tt>:batch_size</tt> - When set, the ids of each model class are looked up
+      #   in slices of at most this many ids, so the number of SQL round trips stays
+      #   proportional to the number of distinct model classes and batches rather
+      #   than growing with the total number of checklist items.
       def locate_many(gids, options = {})
         if (allowed_gids = parse_allowed(gids, options[:only])).any?
           locator = locator_for(allowed_gids.first)
@@ -138,7 +153,8 @@ class GlobalID
       #   The same structure you would pass into a includes method of Active Record.
       #   @see https://guides.rubyonrails.org/active_record_querying.html#eager-loading-associations
       #   If present, locate_many_signed will load all the relationships specified here.
-      #   Note: It only works if all the gids models have that relationships.
+      #   A Hash keyed by model classes or modules scopes each value to the
+      #   matching class (or its subclasses), like in locate_many.
       # * <tt>:only</tt> - A class, module or Array of classes and/or modules that are
       #   allowed to be located.  Passing one or more classes limits instances of returned
       #   classes to those classes or their subclasses.  Passing one or more modules in limits
@@ -211,7 +227,8 @@ class GlobalID
         def locate(gid, options = {})
           return unless model_id_is_valid?(gid)
           model_class = gid.model_class
-          model_class = model_class.includes(options[:includes]) if options[:includes]
+          includes = includes_for(model_class, options[:includes])
+          model_class = model_class.includes(includes) if includes
 
           model_class.find gid.model_id
         end
@@ -219,7 +236,7 @@ class GlobalID
         def locate_many(gids, options = {})
           ids_by_model = Hash.new { |hash, key| hash[key] = [] }
 
-          gids.each do |gid|
+          valid_gids = gids.filter do |gid|
             next unless model_id_is_valid?(gid)
             ids_by_model[gid.model_class] << gid.model_id
           end
@@ -227,7 +244,12 @@ class GlobalID
           records_by_model_and_id = {}
 
           ids_by_model.each do |model, ids|
-            records = find_records(model, ids, ignore_missing: options[:ignore_missing], includes: options[:includes])
+            # Repeated GIDs (e.g. the same body document attached several times
+            # to a checklist) must not turn into repeated database reads, so
+            # every id is queried at most once per model class.
+            ids = ids.uniq { |id| id.is_a?(Array) ? id.map(&:to_s) : id.to_s }
+
+            records = find_records(model, ids, ignore_missing: options[:ignore_missing], includes: options[:includes], batch_size: options[:batch_size])
 
             records_by_id = records.index_by do |record|
               record.id.is_a?(Array) ? record.id.map(&:to_s) : record.id.to_s
@@ -236,18 +258,48 @@ class GlobalID
             records_by_model_and_id[model] = records_by_id
           end
 
-          gids.filter_map { |gid| records_by_model_and_id.dig(gid.model_class, gid.model_id) }
+          # Map over the valid GIDs in their original order. With
+          # +:ignore_missing+, a record that no longer exists stays a +nil+ in
+          # place instead of compacting the results and shifting every later
+          # checklist entry out of alignment.
+          valid_gids.map { |gid| records_by_model_and_id.dig(gid.model_class, gid.model_id) }
         end
 
         private
           def find_records(model_class, ids, options)
-            model_class = model_class.includes(options[:includes]) if options[:includes]
+            includes = includes_for(model_class, options[:includes])
+            model_class = model_class.includes(includes) if includes
 
-            if options[:ignore_missing] && model_class.respond_to?(:where)
+            return [] if ids.empty?
+
+            batch_size = options[:batch_size]
+            id_batches = batch_size ? ids.each_slice(batch_size).to_a : [ids]
+
+            id_batches.flat_map do |batch|
+              find_record_batch(model_class, batch, options[:ignore_missing])
+            end
+          end
+
+          def find_record_batch(model_class, ids, ignore_missing)
+            if ignore_missing && model_class.respond_to?(:where)
               model_class.where(primary_key(model_class) => ids)
             else
               model_class.find(ids)
             end
+          end
+
+          # Resolves the +:includes+ option for a specific model class.
+          #
+          # A plain Symbol, Array or Active Record style nested Hash is handed
+          # to every class unchanged. A Hash keyed by classes/modules is only
+          # applied to the matching class or one of its descendants, so an
+          # association that exists on a single business model is never passed
+          # to the other types mixed into the same checklist.
+          def includes_for(model_class, includes)
+            return includes unless includes.is_a?(Hash) && includes.any? { |key, _| key.is_a?(Module) }
+
+            matched = includes.find { |key, _| key.is_a?(Module) && model_class <= key }
+            matched&.last
           end
 
           def model_id_is_valid?(gid)
