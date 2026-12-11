@@ -1,3 +1,9 @@
+## Unreleased
+
+### New Features
+
+* Add position-aligned import receipts via `import_receipts` and the `:receipts`/`:receipt_key` options. Receipts preserve original source order, confirm generated numbers through composite business keys and grouped read-back queries, and report ambiguous, unconfirmed and failed outcomes without changing the default import path.
+
 ## Changes in 3.0.1
 
 ### Fixes

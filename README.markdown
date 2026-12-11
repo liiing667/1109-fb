@@ -303,6 +303,8 @@ Key                       | Options               | Default            | Descrip
 :batch_size               | `Integer`             | total # of records | Max number of records to insert per INSERT statement. See [Batching](#batching).
 :raise_error              | `true`/`false`        | `false`            | Raises an exception at the first invalid record. This means there will not be a result object returned. The `import!` method is a shortcut for this.
 :all_or_none              | `true`/`false`        | `false`            | Will not import any records if there is a record with validation errors.
+:receipt_key              | `Array<String/Symbol>` | N/A                | Composite business identity used to align generated numbers with original source positions. Use all columns needed to distinguish repeated external numbers (for example `[:external_code, :course_code]`).
+:receipts                 | `Hash`/`true`         | N/A                | Enables position-aligned receipts. Hash options include `key:`, `number:`, `read_back_batch_size:`, `strategy:` and `collect_errors:`. `import_receipts` is a shortcut that collects database errors into the result.
 
 #### Duplicate Key Ignore
 
@@ -466,6 +468,43 @@ demo.results
 => ["First Article", "Second Article"] # for Postgres and MariaDB 10.5+
 => [] # for other DBs
 ```
+
+### Position-Aligned Receipts
+
+`ids` and `results` are database-returned arrays. Their order is not a reliable way to assign a generated number back to the original row when an adapter returns only inserted rows, an upsert/ignore skips existing rows, or the database returns rows in another order.
+
+Use `import_receipts` when the caller needs a receipt for every source position. Supply the composite business key that identifies a row in the file; an external number alone is insufficient when the same external number can belong to different courses.
+
+```ruby
+rows = [
+  ["VOL-001", "COURSE-Ruby", "Ada"],
+  ["VOL-001", "COURSE-Rails", "Grace"],
+  ["VOL-002", "COURSE-Ruby", "Alan"]
+]
+
+result = TrainingRecord.import_receipts(
+  [:external_number, :course_code, :participant_name],
+  rows,
+  validate: false,
+  receipt_key: [:external_number, :course_code],
+  read_back_batch_size: 500
+)
+
+result.receipts.each do |receipt|
+  receipt.position # original file position: 0, 1, 2
+  receipt.status    # :confirmed, :ambiguous, :unconfirmed or :failed
+  receipt.number    # database-generated internal number when confirmed
+  receipt.row       # the read-back database row
+  receipt.reason    # machine-readable explanation when not confirmed
+end
+
+TrainingRecord.find(result.receipts[1].number)
+# => the VOL-001 / COURSE-Rails row, not the VOL-001 / COURSE-Ruby row
+```
+
+The reconciler groups key tuples and reads them back with set-based `IN` queries, so a ten-thousand-row batch uses `ceil(rows / read_back_batch_size)` reconciliation queries rather than one query per row. A receipt is `:confirmed` only when its key matches exactly one database row. Existing rows matched by an upsert and drivers that return no ids are therefore reconciled through the same grouped read-back. If the import fails and `collect_errors` is enabled (the default for `import_receipts`), rows that can still be found are confirmed and the remaining receipts are `:failed` with the database error; callers can wrap the call in a transaction to verify rollback semantics.
+
+The ordinary `import` path is unchanged when `receipts`/`receipt_key` is absent and performs no receipt read-back queries.
 
 ### Counter Cache
 

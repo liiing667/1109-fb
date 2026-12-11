@@ -3,7 +3,7 @@
 module ActiveRecord::Import::ConnectionAdapters; end
 
 module ActiveRecord::Import # :nodoc:
-  Result = Struct.new(:failed_instances, :num_inserts, :ids, :results, :affected_rows)
+  Result = Struct.new(:failed_instances, :num_inserts, :ids, :results, :affected_rows, :receipts, :error)
 
   module ImportSupport # :nodoc:
     def supports_import? # :nodoc:
@@ -573,7 +573,7 @@ class ActiveRecord::Base
         validator = ActiveRecord::Import::Validator.new(options) if is_validating
 
         # supports empty array
-        return ActiveRecord::Import::Result.new([], 0, [], []) if args.last.is_a?( Array ) && args.last.empty?
+        return ActiveRecord::Import::Result.new([], 0, [], [], nil, []) if args.last.is_a?( Array ) && args.last.empty?
 
         # assume array of model objects
         if args.last.is_a?( Array ) && args.last.first.is_a?(ActiveRecord::Base)
@@ -581,6 +581,11 @@ class ActiveRecord::Base
           array_of_attributes = attributes_from_models(conn, models, column_names, validator, options)
         else
           column_names, array_of_attributes = column_names_and_attributes_for_import(args)
+        end
+
+        receipt_config = ActiveRecord::Import::Receipts.config_for(options)
+        if receipt_config
+          ActiveRecord::Import::Receipts.validate_key_columns!(receipt_config, column_names)
         end
 
         # Rows without a value for these columns get the database's default rather than NULL
@@ -601,16 +606,37 @@ class ActiveRecord::Base
           timestamps = add_special_rails_stamps conn, column_names, array_of_attributes, options
         end
 
-        return_obj = if is_validating
-          import_with_validations( conn, column_names, array_of_attributes, options ) do |failed_instances|
-            if models
-              add_failed_models(failed_instances, models, options)
-            else
-              validate_attributes_for_import(failed_instances, column_names, array_of_attributes, validator, options)
+        import_error = nil
+        begin
+          return_obj = if is_validating
+            import_with_validations( conn, column_names, array_of_attributes, options ) do |failed_instances|
+              if models
+                add_failed_models(failed_instances, models, options)
+              else
+                validate_attributes_for_import(failed_instances, column_names, array_of_attributes, validator, options)
+              end
             end
+          else
+            import_without_validations_or_callbacks( conn, column_names, array_of_attributes, options )
           end
-        else
-          import_without_validations_or_callbacks( conn, column_names, array_of_attributes, options )
+        rescue ActiveRecord::StatementInvalid => error
+          raise unless receipt_config&.collect_errors
+
+          import_error = error
+          return_obj = ActiveRecord::Import::Result.new([], 0, [], [])
+          return_obj.error = error
+        end
+
+        if receipt_config
+          return_obj.receipts = ActiveRecord::Import::Receipts.build_report(
+            model: self,
+            connection: conn,
+            column_names: column_names,
+            rows: array_of_attributes,
+            config: receipt_config,
+            error: import_error
+          )
+          return return_obj if import_error
         end
 
         return return_obj if options[:all_or_none] && return_obj.failed_instances.any?
@@ -1144,6 +1170,14 @@ class ActiveRecord::Base
       options.delete(:on_duplicate_key_update) unless options[:on_duplicate_key_update] == :all
       # :returning not supported for associations
       options.delete(:returning)
+      # Receipt reconciliation is defined for the top-level source batch.
+      options.delete(:receipts)
+      options.delete(:receipt)
+      options.delete(:return_receipts)
+      options.delete(:receipt_key)
+      options.delete(:receipt_identity)
+      options.delete(:receipt_number)
+      options.delete(:receipt_primary_key)
 
       associated_objects_by_class.each_value do |associations|
         associations.each do |association, associated_records|
