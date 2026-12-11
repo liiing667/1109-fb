@@ -13,7 +13,7 @@ from django.contrib import admin
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ImproperlyConfigured, ObjectDoesNotExist
 from django.db import models
-from django.db.models import ManyToManyField
+from django.db.models import ManyToManyField, Q
 from django.db.models.fields.proxy import OrderWrt
 from django.db.models.fields.related import ForeignKey
 from django.db.models.fields.related_descriptors import (
@@ -537,22 +537,46 @@ class HistoricalRecords:
         def get_next_record(self):
             """
             Get the next history record for the instance. `None` if last.
+
+            When multiple records share the same ``history_date`` (e.g.
+            versions written in one batch), ``history_id`` acts as the
+            tie-breaker so that the record inserted later is considered the
+            later record.  This matches the history model's default ordering
+            (``-history_date``, ``-history_id``).
             """
             history = utils.get_history_manager_from_history(self)
             return (
-                history.filter(history_date__gt=self.history_date)
-                .order_by("history_date")
+                history.filter(
+                    Q(history_date__gt=self.history_date)
+                    | Q(
+                        history_date=self.history_date,
+                        history_id__gt=self.history_id,
+                    )
+                )
+                .order_by("history_date", "history_id")
                 .first()
             )
 
         def get_prev_record(self):
             """
             Get the previous history record for the instance. `None` if first.
+
+            When multiple records share the same ``history_date`` (e.g.
+            versions written in one batch), ``history_id`` acts as the
+            tie-breaker so that the record inserted earlier is considered the
+            earlier record.  This matches the history model's default ordering
+            (``-history_date``, ``-history_id``).
             """
             history = utils.get_history_manager_from_history(self)
             return (
-                history.filter(history_date__lt=self.history_date)
-                .order_by("history_date")
+                history.filter(
+                    Q(history_date__lt=self.history_date)
+                    | Q(
+                        history_date=self.history_date,
+                        history_id__lt=self.history_id,
+                    )
+                )
+                .order_by("history_date", "history_id")
                 .last()
             )
 

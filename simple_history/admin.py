@@ -68,7 +68,11 @@ class SimpleHistoryAdmin(admin.ModelAdmin):
             obj = self.get_queryset(request).get(**{pk_name: object_id})
         except model.DoesNotExist:
             try:
-                obj = historical_records.latest("history_date").instance
+                # rely on the history model's `get_latest_by`
+                # ("history_date", "history_id") so that records sharing a
+                # `history_date` (e.g. versions written in one batch) are still
+                # resolved to the record that was written last
+                obj = historical_records.latest().instance
             except historical_records.model.DoesNotExist:
                 raise http.Http404
 

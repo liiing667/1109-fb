@@ -533,6 +533,37 @@ class AdminSiteTest(TestCase):
         response = self.client.get(get_history_url(employee))
         self.assertEqual(response.status_code, 200)
 
+    def test_history_deleted_instance_with_tied_timestamps(self):
+        """The last-written record wins when history dates are identical"""
+        self.login()
+        poll = Poll.objects.create(question="first", pub_date=today)
+        poll_pk = poll.pk
+        poll.delete()
+        self.assertFalse(Poll.objects.filter(pk=poll_pk).exists())
+        tie = today + timedelta(days=2)
+        historical = Poll.history.model
+        # give all existing rows the same timestamp, then add a replayed
+        # row at that same timestamp; the last-written one must be rendered
+        historical.objects.all().update(history_date=tie)
+        last = historical.objects.create(
+            id=poll_pk,
+            question="last-written",
+            pub_date=today,
+            history_date=tie,
+            history_type="-",
+        )
+        response = self.client.get(
+            reverse(
+                "admin:tests_poll_history",
+                args=[quote(poll_pk)],
+            )
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context["object"].question, "last-written")
+        self.assertEqual(
+            response.context["object"]._history.history_id, last.history_id
+        )
+
     def test_response_change(self):
         """
         Test the response_change method that it works with a _change_history

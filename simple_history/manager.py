@@ -57,15 +57,28 @@ class HistoricalQuerySet(QuerySet):
         """
         Ensures results in the queryset are the latest historical record for each
         primary key. This includes deletion records.
+
+        Records that share the same ``history_date`` (e.g. versions written in
+        the same batch) are adjudicated by ``history_id``, whose ordering
+        reflects the order in which the records were inserted.  This mirrors
+        the model's default ordering (``-history_date``, ``-history_id``), so
+        ``latest_of_each()`` always returns exactly one record per tracked
+        object regardless of which index the database happens to use.
         """
         # Subquery for finding the records that belong to the same history-tracked
         # object as the record from the outer query (identified by `_pk_attr`),
-        # and that have a later `history_date` than the outer record.
+        # and that are later than the outer record.  "Later" means either a
+        # later `history_date`, or the same `history_date` with a larger
+        # `history_id` (the later insertion when timestamps tie).
         # The very latest record of a history-tracked object should be excluded from
         # this query - which will make it included in the `~Exists` query below.
         later_records = self.filter(
             Q(**{self._pk_attr: OuterRef(self._pk_attr)}),
-            Q(history_date__gt=OuterRef("history_date")),
+            Q(history_date__gt=OuterRef("history_date"))
+            | Q(
+                history_date=OuterRef("history_date"),
+                history_id__gt=OuterRef("history_id"),
+            ),
         )
 
         # Filter the records to only include those for which the `later_records`

@@ -12,6 +12,15 @@ Unreleased
 
 **Bug fixes:**
 
+- Historical records that share the same ``history_date`` (for example
+  versions written in one batch) are now adjudicated deterministically by
+  ``history_id``, which reflects the order the records were inserted.
+  ``latest_of_each()`` (and therefore queryset-level ``as_of()``) no longer
+  returns several parallel versions of the same object, and
+  ``next_record``/``prev_record`` walk tied records in insertion order.  The
+  result no longer depends on the database's chosen index or on unrelated
+  objects stored in the same batch.  The admin history view of a deleted
+  object now also resolves tied timestamps to the last-written record
 
 **Other changes:**
 

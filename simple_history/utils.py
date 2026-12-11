@@ -21,7 +21,12 @@ def update_change_reason(instance, reason):
         else:
             attrs[field.attname] = value
 
-    record = history.filter(**attrs).order_by("-history_date").first()
+    # Order by `history_id` as well so that records sharing a `history_date`
+    # (e.g. versions written in one batch) are still resolved to the record
+    # that was written last - mirrors the history model's default ordering.
+    record = history.filter(**attrs).order_by(
+        "-history_date", "-history_id"
+    ).first()
     record.history_change_reason = reason
     record.save()
 
