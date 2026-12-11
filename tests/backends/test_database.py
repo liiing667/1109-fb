@@ -5,6 +5,7 @@ from constance import LazyConfig
 from constance import settings
 from constance.backends.database import DatabaseBackend
 from constance.base import Config
+from constance.models import Constance
 from tests.storage import StorageTestsMixin
 
 
@@ -15,16 +16,17 @@ class TestDatabase(StorageTestsMixin, TestCase):
         super().setUp()
 
     def test_database_queries(self):
-        # Read and set to default value
-        with self.assertNumQueries(5):
+        # Missing keys fall back to CONFIG defaults without writing them.
+        with self.assertNumQueries(1):
             self.assertEqual(self.config.INT_VALUE, 1)
+        self.assertFalse(Constance.objects.filter(key="INT_VALUE").exists())
 
         # Read again
         with self.assertNumQueries(1):
             self.assertEqual(self.config.INT_VALUE, 1)
 
-        # Set value
-        with self.assertNumQueries(2):
+        # The first explicit write creates the row and its savepoint.
+        with self.assertNumQueries(4):
             self.config.INT_VALUE = 15
 
     def tearDown(self):
@@ -41,16 +43,19 @@ class TestDatabaseWithCache(StorageTestsMixin, TestCase):
         self.config._backend._cache.clear()
 
     def test_database_queries(self):
-        # Read and set to default value
-        with self.assertNumQueries(6):
+        # Autofill batches the single backend query and negatively caches the
+        # missing key, so the first read performs one query and the second none.
+        with self.assertNumQueries(1):
             self.assertEqual(self.config.INT_VALUE, 1)
+        self.assertFalse(Constance.objects.filter(key="INT_VALUE").exists())
 
         # Read again
         with self.assertNumQueries(0):
             self.assertEqual(self.config.INT_VALUE, 1)
 
-        # Set value
-        with self.assertNumQueries(3):
+        # The first explicit write creates the row and its savepoint; the
+        # cache is updated directly after the write signal.
+        with self.assertNumQueries(4):
             self.config.INT_VALUE = 15
 
     def tearDown(self):

@@ -9,6 +9,7 @@ from constance import settings
 from constance import signals
 from constance import utils
 from constance.backends import Backend
+from constance.backends import StoredValue
 from constance.codecs import dumps
 from constance.codecs import loads
 
@@ -58,24 +59,35 @@ class RedisBackend(Backend):
                 "or a custom CONSTANCE_REDIS_ASYNC_CONNECTION_CLASS to be configured."
             )
 
+    def get_state(self, key):
+        raw_value = self._rd.get(self.add_prefix(key))
+        if raw_value is None:
+            return StoredValue.absent()
+        return StoredValue.present(loads(raw_value))
+
     def get(self, key):
-        value = self._rd.get(self.add_prefix(key))
-        if value:
-            return loads(value)
-        return None
+        return self.get_state(key).value
+
+    async def aget_state(self, key):
+        self._check_async_support()
+        raw_value = await self._ard.get(self.add_prefix(key))
+        if raw_value is None:
+            return StoredValue.absent()
+        return StoredValue.present(loads(raw_value))
 
     async def aget(self, key):
-        self._check_async_support()
-        value = await self._ard.get(self.add_prefix(key))
-        if value:
-            return loads(value)
-        return None
+        return (await self.aget_state(key)).value
 
     def mget(self, keys):
         if not keys:
             return {}
         prefixed_keys = [self.add_prefix(key) for key in keys]
-        return {key: loads(value) for key, value in zip(keys, self._rd.mget(prefixed_keys), strict=False) if value}
+        raw_values = self._rd.mget(prefixed_keys)
+        return {
+            key: loads(raw_value)
+            for key, raw_value in zip(keys, raw_values, strict=False)
+            if raw_value is not None
+        }
 
     async def amget(self, keys):
         if not keys:
@@ -83,7 +95,11 @@ class RedisBackend(Backend):
         self._check_async_support()
         prefixed_keys = [self.add_prefix(key) for key in keys]
         values = await self._ard.mget(prefixed_keys)
-        return {key: loads(value) for key, value in zip(keys, values, strict=False) if value}
+        return {
+            key: loads(raw_value)
+            for key, raw_value in zip(keys, values, strict=False)
+            if raw_value is not None
+        }
 
     def set(self, key, value):
         old_value = self.get(key)
@@ -124,19 +140,38 @@ class CachingRedisBackend(RedisBackend):
     def _has_expired(self, value):
         return value[0] <= monotonic()
 
-    def _cache_value(self, key, new_value):
-        self._cache[key] = (monotonic() + self._timeout, new_value)
+    def _cache_value(self, key, new_value, *, exists=True):
+        self._cache[key] = (monotonic() + self._timeout, new_value, exists)
 
-    def get(self, key):
+    @staticmethod
+    def _state_from_cache_entry(entry):
+        # Tests and older in-process callers may populate the legacy two-tuple
+        # form (expires_at, value).  Such an entry always represents a value
+        # that was observed in the backing store; a cached None followed the
+        # historical missing-value behavior.  New entries carry explicit
+        # presence in the third tuple element.
+        if len(entry) >= 3:
+            return StoredValue(exists=entry[2], value=entry[1])
+        if entry[1] is None:
+            return StoredValue.absent()
+        return StoredValue.present(entry[1])
+
+    def get_state(self, key):
         value = self._cache.get(key, self._sentinel)
 
         if value is self._sentinel or self._has_expired(value):
             with self._lock:
-                new_value = super().get(key)
-                self._cache_value(key, new_value)
-                return new_value
+                value = self._cache.get(key, self._sentinel)
+                if value is not self._sentinel and not self._has_expired(value):
+                    return self._state_from_cache_entry(value)
+                state = super().get_state(key)
+                self._cache_value(key, state.value, exists=state.exists)
+                return state
 
-        return value[1]
+        return self._state_from_cache_entry(value)
+
+    def get(self, key):
+        return self.get_state(key).value
 
     async def _aget_unlocked(self, key):
         """
@@ -145,20 +180,28 @@ class CachingRedisBackend(RedisBackend):
         """
         value = self._cache.get(key, self._sentinel)
         if value is self._sentinel or self._has_expired(value):
-            new_value = await super().aget(key)
-            self._cache_value(key, new_value)
-            return new_value
+            state = await super().aget_state(key)
+            self._cache_value(key, state.value, exists=state.exists)
+            return state.value
         return value[1]
 
-    async def aget(self, key):
+    async def aget_state(self, key):
         value = self._cache.get(key, self._sentinel)
 
         if value is self._sentinel or self._has_expired(value):
             async with self._get_async_lock():
                 # Double-check after acquiring lock, then delegate to unlocked version
-                return await self._aget_unlocked(key)
+                value = self._cache.get(key, self._sentinel)
+                if value is not self._sentinel and not self._has_expired(value):
+                    return self._state_from_cache_entry(value)
+                state = await super().aget_state(key)
+                self._cache_value(key, state.value, exists=state.exists)
+                return state
 
-        return value[1]
+        return self._state_from_cache_entry(value)
+
+    async def aget(self, key):
+        return (await self.aget_state(key)).value
 
     def set(self, key, value):
         with self._lock:
@@ -178,9 +221,9 @@ class CachingRedisBackend(RedisBackend):
             return {}
         result = {}
         for key in keys:
-            value = self.get(key)
-            if value is not None:
-                result[key] = value
+            state = self.get_state(key)
+            if state.exists:
+                result[key] = state.value
         return result
 
     async def amget(self, keys):
@@ -194,7 +237,9 @@ class CachingRedisBackend(RedisBackend):
         for key in keys:
             value = self._cache.get(key, self._sentinel)
             if value is not self._sentinel and not self._has_expired(value):
-                results[key] = value[1]
+                state = self._state_from_cache_entry(value)
+                if state.exists:
+                    results[key] = state.value
             else:
                 missing_keys.append(key)
 
@@ -206,14 +251,20 @@ class CachingRedisBackend(RedisBackend):
                 for key in missing_keys:
                     value = self._cache.get(key, self._sentinel)
                     if value is not self._sentinel and not self._has_expired(value):
-                        results[key] = value[1]
+                        state = self._state_from_cache_entry(value)
+                        if state.exists:
+                            results[key] = state.value
                     else:
                         still_missing.append(key)
 
                 if still_missing:
                     fetched = await super().amget(still_missing)
-                    for key, value in fetched.items():
-                        self._cache_value(key, value)
-                        results[key] = value
+                    for key in still_missing:
+                        if key in fetched:
+                            value = fetched[key]
+                            self._cache_value(key, value, exists=True)
+                            results[key] = value
+                        else:
+                            self._cache_value(key, None, exists=False)
 
         return results

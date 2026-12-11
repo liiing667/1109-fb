@@ -5,6 +5,7 @@ from django.conf import settings as django_settings
 
 from . import settings
 from . import utils
+from .backends import StoredValue
 
 
 class AsyncValueProxy:
@@ -20,11 +21,17 @@ class AsyncValueProxy:
 
     async def _get_value(self):
         if not self._fetched:
-            result = await self._config._backend.aget(self._key)
-            if result is None:
-                result = self._default
-                await self._config.aset(self._key, result)
-            self._value = result
+            backend = self._config._backend
+            aget_state = getattr(backend, "aget_state", None)
+            if callable(aget_state):
+                state = await aget_state(self._key)
+            else:
+                value = await backend.aget(self._key)
+                state = StoredValue.present(value) if value is not None else StoredValue.absent()
+            # Defaults are code-level fallbacks.  A read must never materialize
+            # a default: doing so would emit a change signal and could overwrite
+            # an explicitly stored empty value when the default later changes.
+            self._value = state.value if state.exists else self._default
             self._fetched = True
         return self._value
 
@@ -135,11 +142,14 @@ class Config:
         super().__setattr__("_backend", utils.import_module_attr(settings.BACKEND)())
 
     def _get_sync_value(self, key, default):
-        result = self._backend.get(key)
-        if result is None:
-            result = default
-            setattr(self, key, default)
-        return result
+        backend = self._backend
+        get_state = getattr(backend, "get_state", None)
+        if callable(get_state):
+            state = get_state(key)
+        else:
+            value = backend.get(key)
+            state = StoredValue.present(value) if value is not None else StoredValue.absent()
+        return state.value if state.exists else default
 
     def __getattr__(self, key):
         if key == "_backend":

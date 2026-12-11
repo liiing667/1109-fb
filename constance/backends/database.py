@@ -11,8 +11,13 @@ from constance import config
 from constance import settings
 from constance import signals
 from constance.backends import Backend
+from constance.backends import StoredValue
 from constance.codecs import dumps
 from constance.codecs import loads
+
+
+class _MissingCacheMarker(str):
+    """Cache-only marker for a configured key with no database row."""
 
 
 class DatabaseBackend(Backend):
@@ -53,56 +58,97 @@ class DatabaseBackend(Backend):
         if self._cache.get(full_cachekey):
             return
         autofill_values = {full_cachekey: 1}
-        for key, value in self.mget(settings.CONFIG).items():
-            autofill_values[self.add_prefix(key)] = value
+        try:
+            stored_values = self._mget(settings.CONFIG)
+        except (OperationalError, ProgrammingError):
+            # A failed bulk read must not be cached as a set of negative
+            # markers; leave the cache untouched so callers can retry.
+            return
+        for key in settings.CONFIG:
+            prefixed_key = self.add_prefix(key)
+            if key in stored_values:
+                autofill_values[prefixed_key] = stored_values[key]
+            else:
+                # Negative caching lets a batch autofill answer all missing
+                # keys without one database query/read-write cycle per key.
+                autofill_values[prefixed_key] = _MissingCacheMarker()
         self._cache.set_many(autofill_values, timeout=self._autofill_timeout)
 
-    def mget(self, keys):
+    def _mget(self, keys):
         result = {}
         if not keys:
             return result
         keys = {self.add_prefix(key): key for key in keys}
-        try:
-            stored = self._model._default_manager.filter(key__in=keys)
-            for const in stored:
-                result[keys[const.key]] = loads(const.value)
-        except (OperationalError, ProgrammingError):
-            pass
+        stored = self._model._default_manager.filter(key__in=keys)
+        for const in stored:
+            result[keys[const.key]] = loads(const.value)
         return result
 
-    def get(self, key):
+    def mget(self, keys):
+        try:
+            return self._mget(keys)
+        except (OperationalError, ProgrammingError):
+            return {}
+
+    def get_state(self, key):
         key = self.add_prefix(key)
         value = None
         if self._cache:
             value = self._cache.get(key)
+            if isinstance(value, _MissingCacheMarker):
+                return StoredValue.absent()
+            if value is not None:
+                return StoredValue.present(value)
             if value is None:
                 self.autofill()
                 value = self._cache.get(key)
+                if isinstance(value, _MissingCacheMarker):
+                    return StoredValue.absent()
         if value is None:
             match = self._model._default_manager.filter(key=key).only("value").first()
             if match:
                 value = loads(match.value)
                 if self._cache:
                     self._cache.add(key, value)
-        return value
+                return StoredValue.present(value)
+            if self._cache:
+                self._cache.add(key, _MissingCacheMarker(), timeout=self._autofill_timeout)
+            return StoredValue.absent()
+        return StoredValue.present(value)
 
-    async def aget(self, key):
+    def get(self, key):
+        return self.get_state(key).value
+
+    async def aget_state(self, key):
         from asgiref.sync import sync_to_async
 
         prefixed_key = self.add_prefix(key)
         value = None
         if self._cache:
             value = await self._cache.aget(prefixed_key)
+            if isinstance(value, _MissingCacheMarker):
+                return StoredValue.absent()
+            if value is not None:
+                return StoredValue.present(value)
             if value is None:
                 await sync_to_async(self.autofill, thread_sensitive=True)()
                 value = await self._cache.aget(prefixed_key)
+                if isinstance(value, _MissingCacheMarker):
+                    return StoredValue.absent()
         if value is None:
             match = await self._model._default_manager.filter(key=prefixed_key).only("value").afirst()
             if match:
                 value = loads(match.value)
                 if self._cache:
                     await self._cache.aadd(prefixed_key, value)
-        return value
+                return StoredValue.present(value)
+            if self._cache:
+                await self._cache.aadd(prefixed_key, _MissingCacheMarker(), timeout=self._autofill_timeout)
+            return StoredValue.absent()
+        return StoredValue.present(value)
+
+    async def aget(self, key):
+        return (await self.aget_state(key)).value
 
     async def amget(self, keys):
         if not keys:
@@ -114,6 +160,8 @@ class DatabaseBackend(Backend):
         if self._cache:
             cache_results = await self._cache.aget_many(prefixed_keys_map.keys())
             for prefixed_key, value in cache_results.items():
+                if isinstance(value, _MissingCacheMarker):
+                    continue
                 results[prefixed_keys_map[prefixed_key]] = value
 
         missing_prefixed_keys = [k for k in prefixed_keys_map if prefixed_keys_map[k] not in results]
@@ -136,9 +184,6 @@ class DatabaseBackend(Backend):
 
         try:
             constance = queryset.get(key=key)
-        except (OperationalError, ProgrammingError):
-            # database is not created, noop
-            return
         except self._model.DoesNotExist:
             try:
                 with transaction.atomic(using=queryset.db):

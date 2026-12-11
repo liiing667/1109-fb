@@ -4,6 +4,7 @@ from constance import config
 from constance import signals
 
 from . import Backend
+from . import StoredValue
 
 
 class MemoryBackend(Backend):
@@ -19,9 +20,18 @@ class MemoryBackend(Backend):
         with self._lock:
             return self._storage.get(key)
 
+    def get_state(self, key):
+        with self._lock:
+            if key in self._storage:
+                return StoredValue.present(self._storage[key])
+            return StoredValue.absent()
+
     async def aget(self, key):
         # Memory operations are fast enough that we don't need true async here
         return self.get(key)
+
+    async def aget_state(self, key):
+        return self.get_state(key)
 
     def mget(self, keys):
         if not keys:
