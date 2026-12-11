@@ -87,18 +87,25 @@ module LightService
           # This will only allow 2 level deep nesting of callbacks
           previous_callback = ctx[:callback]
 
-          ctx[:callback] = lambda do |context|
-            reduce(steps, context)
-          end
-
-          ctx = action.execute(ctx)
-          ctx[:callback] = previous_callback
-
-          ctx
+          ctx[:callback] = callback_for(steps)
+          run_callback_action(ctx, action, previous_callback)
         end
       end
 
       private
+
+      def callback_for(steps)
+        lambda do |callback_context|
+          reduce(steps, callback_context)
+        end
+      end
+
+      def run_callback_action(ctx, action, previous_callback)
+        ctx = action.execute(ctx)
+        ctx
+      ensure
+        ctx[:callback] = previous_callback
+      end
 
       def scoped_reduction(ctx, steps)
         ctx.reset_skip_remaining! unless ctx.failure?
