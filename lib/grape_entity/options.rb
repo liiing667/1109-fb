@@ -51,10 +51,8 @@ module Grape
       def should_return_key?(key)
         return true unless @has_only || @has_except
 
-        only = only_fields.nil? ||
-               only_fields.key?(key)
-        except = except_fields&.key?(key) &&
-                 except_fields[key] == true
+        only = allowed_key?(only_fields, key)
+        except = restricted_key?(except_fields, key)
         only && !except
       end
 
@@ -69,7 +67,7 @@ module Grape
           build_symbolized_hash(attribute, allowed_fields)
         end
 
-        only_for_given(for_key, @only_fields)
+        fields_for_key(@only_fields, for_key)
       end
 
       def except_fields(for_key = nil)
@@ -79,17 +77,19 @@ module Grape
           build_symbolized_hash(attribute, allowed_fields)
         end
 
-        only_for_given(for_key, @except_fields)
+        fields_for_key(@except_fields, for_key)
       end
 
       def with_attr_path(part)
         return yield unless part
 
-        stack = (opts_hash[:attr_path] ||= [])
-        stack.push part
-        result = yield
-        stack.pop
-        result
+        stack = opts_hash[:attr_path] ||= []
+        stack.push(part)
+        begin
+          yield
+        ensure
+          stack.pop
+        end
       end
 
       private
@@ -109,10 +109,10 @@ module Grape
         case attribute
         when Hash
           attribute.each do |attr, nested_attrs|
-            hash[attr.to_sym] = build_symbolized_hash(nested_attrs, {})
+            merge_symbolized_hash!(hash, attr.to_sym, build_symbolized_hash(nested_attrs, {}))
           end
         when Array
-          return attribute.each { |x| build_symbolized_hash(x, {}) }
+          attribute.each { |x| build_symbolized_hash(x, hash) }
         else
           hash[attribute.to_sym] = true
         end
@@ -120,12 +120,51 @@ module Grape
         hash
       end
 
-      def only_for_given(key, fields)
-        if key && fields[key].is_a?(Array)
-          fields[key]
-        elsif key.nil?
-          fields
-        end
+      # Merge a newly built symbolized specification for the same key into the
+      # accumulated one. A plain mention of the key (no nested restriction) is
+      # represented by +true+ and must never erase restrictions collected from
+      # other entries, e.g. both +:user+ and +{ user: [:name] }+.
+      def merge_symbolized_hash!(hash, key, value)
+        existing = hash[key]
+        hash[key] =
+          if existing.is_a?(::Hash) && value.is_a?(::Hash)
+            existing.merge(value)
+          elsif existing.is_a?(::Hash)
+            existing
+          elsif value.is_a?(::Hash)
+            value
+          else
+            true
+          end
+        hash
+      end
+
+      # Returns the field specification that applies inside a nesting named
+      # +key+. +nil+ means "no restriction at this level", while an empty hash
+      # means "the key is selected, but none of its children are".
+      def fields_for_key(fields, key)
+        return fields if key.nil?
+        return nil unless fields.key?(key)
+
+        nested = fields[key]
+        nested.is_a?(::Hash) ? nested : nil
+      end
+
+      # A key is allowed when there is no restriction at all, the key is
+      # selected without a nested restriction (+true+), or it carries nested
+      # restrictions (a hash of its children).
+      def allowed_key?(fields, key)
+        return true if fields.nil?
+
+        fields.key?(key)
+      end
+
+      # A key is excluded only when it is explicitly listed on its own.
+      # A nested specification (hash) restricts children, not the key itself.
+      def restricted_key?(fields, key)
+        return false if fields.nil?
+
+        fields[key] == true
       end
     end
   end

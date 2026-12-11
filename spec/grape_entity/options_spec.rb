@@ -61,4 +61,84 @@ describe Grape::Entity::Options do
       expect(entity.as_json).to eq(prop1: 'value1')
     end
   end
+
+  context 'field selection' do
+    it 'treats a bare key together with a nested restriction as restricted' do
+      options = described_class.new(only: [:user, { user: [:name] }])
+
+      expect(options.should_return_key?(:user)).to be(true)
+      expect(options.only_fields(:user)).to eq(name: true)
+    end
+
+    it 'falls back to no restriction when the key has no nested specification' do
+      options = described_class.new(only: [:id, { user: [:name] }])
+
+      expect(options.should_return_key?(:id)).to be(true)
+      expect(options.only_fields(:other)).to be_nil
+    end
+
+    it 'does not treat a nested except restriction as excluding the key itself' do
+      options = described_class.new(except: [{ user: [:email] }])
+
+      expect(options.should_return_key?(:user)).to be(true)
+      expect(options.except_fields(:user)).to eq(email: true)
+      expect(options.should_return_key?(:email)).to be(false)
+    end
+
+    it 'excludes a key that is listed without a nested restriction' do
+      options = described_class.new(except: [:secret, { user: [:email] }])
+
+      expect(options.should_return_key?(:secret)).to be(false)
+      expect(options.should_return_key?(:user)).to be(true)
+    end
+
+    it 'builds restrictions more than one level deep' do
+      options = described_class.new(
+        only: [{ level1: [:id, { level2: [:keep] }] }]
+      )
+
+      level1 = options.only_fields(:level1)
+      expect(level1).to eq(id: true, level2: { keep: true })
+
+      level2 = described_class.new(only: level1[:level2]).only_fields
+      expect(level2).to eq(keep: true)
+    end
+
+    it 'handles arrays nested inside hash restrictions' do
+      options = described_class.new(only: [{ user: [[:name, :email]] }])
+
+      expect(options.only_fields(:user)).to eq(name: true, email: true)
+    end
+
+    it 'merges several restrictions for the same key' do
+      options = described_class.new(
+        only: [{ user: [:name] }, { user: [:email] }]
+      )
+
+      expect(options.only_fields(:user)).to eq(name: true, email: true)
+    end
+
+    it 'keeps separate instances isolated from each other' do
+      detailed = described_class.new(only: [{ document: %i[id title body] }])
+      brief = described_class.new(only: [{ document: %i[id title] }])
+
+      expect(detailed.only_fields(:document)).to eq(id: true, title: true, body: true)
+      expect(brief.only_fields(:document)).to eq(id: true, title: true)
+      expect(detailed.only_fields(:document)).to eq(id: true, title: true, body: true)
+    end
+
+    it 'restores the attr path stack even when the block raises' do
+      options = described_class.new({})
+
+      expect do
+        options.with_attr_path(:document) do
+          options.with_attr_path(:title) do
+            raise 'boom'
+          end
+        end
+      end.to raise_error('boom')
+
+      expect(options.opts_hash[:attr_path]).to eq([])
+    end
+  end
 end
