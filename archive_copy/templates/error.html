@@ -1,0 +1,6 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>出错了</h1>
+<p>{{ message }}</p>
+<a class="btn secondary" href="{{ url_for('index') }}">返回列表</a>
+{% endblock %}

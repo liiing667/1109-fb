@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>{% block title %}归档复制管理{% endblock %}</title>
+  <style>
+    body { margin: 0; font-family: sans-serif; color: #222; display: flex; min-height: 100vh; }
+    .sidebar { width: 260px; background: #f4f6f8; border-right: 1px solid #ddd; padding: 16px; box-sizing: border-box; }
+    .sidebar h2 { font-size: 15px; margin: 0 0 8px; }
+    .notice { background: #fff; border: 1px solid #d9dee3; border-left: 4px solid #2f7ed8;
+              border-radius: 4px; padding: 8px; margin-bottom: 8px; font-size: 13px; }
+    .notice.failure { border-left-color: #d9534f; }
+    .notice.success { border-left-color: #5cb85c; }
+    .notice .cat { font-weight: bold; color: #555; }
+    .content { flex: 1; padding: 24px; max-width: 900px; }
+    table { border-collapse: collapse; width: 100%; margin: 12px 0; }
+    th, td { border: 1px solid #ccc; padding: 6px 8px; font-size: 13px; text-align: left; }
+    th { background: #f0f2f5; }
+    .flash { padding: 10px 14px; border-radius: 4px; margin-bottom: 12px; font-size: 14px; }
+    .flash.success { background: #e8f6ec; border: 1px solid #8fce9f; }
+    .flash.error { background: #fdeaea; border: 1px solid #e0a0a0; }
+    .badge { display: inline-block; padding: 1px 7px; border-radius: 10px; font-size: 12px; }
+    .badge.scope-main { background: #e3edfb; }
+    .badge.scope-att { background: #fdf3dd; }
+    .badge.state-withdrawn { background: #fdeaea; color: #a33; }
+    .badge.state-active { background: #e8f6ec; }
+    .forbidden { color: #a33; font-size: 12px; }
+    .muted { color: #777; font-size: 12px; }
+    .field { margin-bottom: 14px; }
+    .field label { display: block; font-weight: bold; margin-bottom: 4px; }
+    input[type=text], textarea { width: 100%; box-sizing: border-box; padding: 7px; border: 1px solid #bbb; border-radius: 4px; }
+    .row-item { border: 1px solid #ddd; border-radius: 4px; padding: 8px; margin-bottom: 6px; background: #fafafa; }
+    .row-item.disabled { opacity: .65; background: #f6f6f6; }
+    button, .btn { padding: 7px 14px; border-radius: 4px; border: 1px solid #2f7ed8; background: #2f7ed8; color: #fff; cursor: pointer; text-decoration: none; font-size: 13px; }
+    .btn.secondary { background: #fff; color: #2f7ed8; }
+    .errors { color: #a33; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <aside class="sidebar">
+    <h2>当前管理员</h2>
+    {% if g.actor %}
+      <p>{{ g.actor.username }}<br>
+        <span class="muted">可访问范围：{{ g.actor.scopes or '（无）' }}</span></p>
+      <form method="post" action="{{ url_for('logout') }}">
+        <button class="btn secondary" type="submit">退出</button>
+      </form>
+    {% else %}
+      <p class="muted">未登录</p>
+    {% endif %}
+
+    <h2 style="margin-top:18px;">边侧通知（{{ g.notifications|length }}）</h2>
+    {% for n in g.notifications %}
+      <div class="notice {{ n.category }}">
+        <div class="cat">{{ n.category }}</div>
+        <div>{{ n.message }}</div>
+        <div class="muted">{{ n.created_at[11:19] }}</div>
+      </div>
+    {% else %}
+      <p class="muted">暂无通知</p>
+    {% endfor %}
+    <p><a href="{{ url_for('notifications') }}">查看全部通知</a> · <a href="{{ url_for('index') }}">申请列表</a></p>
+  </aside>
+
+  <main class="content">
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% for category, message in messages %}
+        <div class="flash {{ category }}">{{ message }}</div>
+      {% endfor %}
+    {% endwith %}
+    {% block content %}{% endblock %}
+  </main>
+</body>
+</html>

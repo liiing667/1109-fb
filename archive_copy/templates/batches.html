@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}复制审计 #{{ application_id }}{% endblock %}
+{% block content %}
+<h1>申请 #{{ application_id }} 的复制审计批次</h1>
+<p class="muted">成功与失败的尝试都会保留，原申请本身从不被修改。</p>
+<table>
+  <tr><th>批次</th><th>结果</th><th>允许范围</th><th>携带附属条目</th><th>携带备注</th>
+      <th>新申请</th><th>失败原因</th><th>快照状态</th><th>时间</th></tr>
+  {% for item in batches %}
+  {% set b = item.row %}
+  <tr>
+    <td>{{ b.id }}</td>
+    <td><span class="badge state-{{ 'active' if b.result == 'success' else 'withdrawn' }}">{{ b.result }}</span></td>
+    <td>{{ b.allowed_scopes }}</td>
+    <td>{{ b.allowed_attachment_ids or '（无——明确删除）' }}</td>
+    <td>{{ b.allowed_remark_ids or '（无）' }}</td>
+    <td>{% if b.new_application_id %}
+      <a href="{{ url_for('detail', application_id=b.new_application_id) }}">#{{ b.new_application_id }}</a>
+      {% else %}—{% endif %}</td>
+    <td>{{ b.error or '—' }}</td>
+    <td>{{ item.snapshot.status }} / {{ item.snapshot.updated_at[11:19] }}</td>
+    <td>{{ b.created_at[11:19] }}</td>
+  </tr>
+  {% else %}
+  <tr><td colspan="9" class="muted">尚无复制尝试。</td></tr>
+  {% endfor %}
+</table>
+<p><a class="btn secondary" href="{{ url_for('detail', application_id=application_id) }}">返回详情</a></p>
+{% endblock %}

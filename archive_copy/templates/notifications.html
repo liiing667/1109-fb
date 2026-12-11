@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}边侧通知{% endblock %}
+{% block content %}
+<h1>边侧通知</h1>
+<table>
+  <tr><th>#</th><th>类别</th><th>内容</th><th>时间</th></tr>
+  {% for n in g.notifications %}
+  <tr>
+    <td>{{ n.id }}</td><td>{{ n.category }}</td><td>{{ n.message }}</td>
+    <td>{{ n.created_at[11:19] }}</td>
+  </tr>
+  {% else %}
+  <tr><td colspan="4" class="muted">暂无通知。</td></tr>
+  {% endfor %}
+</table>
+{% endblock %}

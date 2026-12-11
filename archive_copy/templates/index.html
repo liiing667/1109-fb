@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}申请列表{% endblock %}
+{% block content %}
+<h1>归档申请列表</h1>
+
+<h2>切换管理员（演示不同使用范围权限）</h2>
+<table>
+  <tr><th>ID</th><th>用户名</th><th>可访问范围</th><th></th></tr>
+  {% for u in users %}
+  <tr>
+    <td>{{ u.id }}</td>
+    <td>{{ u.username }}</td>
+    <td>{{ u.scopes }}</td>
+    <td>
+      <form method="post" action="{{ url_for('login', user_id=u.id) }}">
+        <button class="btn secondary" type="submit">以此身份登录</button>
+      </form>
+    </td>
+  </tr>
+  {% endfor %}
+</table>
+
+<h2>申请（含原件与新申请）</h2>
+<table>
+  <tr><th>ID</th><th>标题</th><th>范围</th><th>状态</th><th>来源</th><th>操作</th></tr>
+  {% for a in apps %}
+  <tr>
+    <td>{{ a.id }}</td>
+    <td>{{ a.title }}</td>
+    <td><span class="badge scope-{{ a.scope }}">{{ a.scope }}</span></td>
+    <td>{{ a.status }}</td>
+    <td>{% if a.source_id %}← #{{ a.source_id }}{% else %}—{% endif %}</td>
+    <td>
+      <a class="btn secondary" href="{{ url_for('detail', application_id=a.id) }}">复查</a>
+      <a class="btn" href="{{ url_for('copy', source_id=a.id) }}">复制为新申请</a>
+    </td>
+  </tr>
+  {% endfor %}
+</table>
+{% endblock %}

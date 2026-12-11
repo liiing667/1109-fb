@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+{% block title %}复制申请 #{{ page.source.id }}{% endblock %}
+{% block content %}
+<h1>复制申请 #{{ page.source.id }} 为新申请</h1>
+<p class="muted">
+  原件范围 <span class="badge scope-{{ page.source.scope }}">{{ page.source.scope }}</span> ·
+  原件状态 {{ page.source.status }} ·
+  快照 updated_at = {{ snapshot_raw }}
+</p>
+
+{% if not page.main_inheritable %}
+  <p class="forbidden">⚠ {{ page.main_forbidden_reason }}：主记录字段不允许继承，提交会被拒绝。</p>
+{% endif %}
+
+<form method="post" action="{{ url_for('copy', source_id=page.source.id) }}">
+  <input type="hidden" name="snapshot" value="{{ snapshot_raw }}">
+
+  <div class="field">
+    <label for="title">标题（必填）</label>
+    <input type="text" id="title" name="title" value="{{ form.title.data }}">
+  </div>
+  <div class="field">
+    <label for="body">正文（可选——清空后保存不会从原申请回填）</label>
+    <textarea id="body" name="body" rows="4">{{ form.body.data }}</textarea>
+  </div>
+
+  <h2>附属条目（只勾选本次允许携带的项）</h2>
+  {% for item in page.attachments %}
+    {% set att = item.row %}
+    <div class="row-item {% if not item.inheritable %}disabled{% endif %}">
+      <label>
+        <input type="checkbox" name="attachment_ids" value="{{ att.id }}"
+               {% if not item.inheritable %}disabled{% endif %}>
+        #{{ att.id }} {{ att.name }}
+        <span class="badge scope-{{ att.scope }}">{{ att.scope }}</span>
+      </label>
+      {% if not item.inheritable %}<div class="forbidden">{{ item.forbidden_reason }}</div>{% endif %}
+    </div>
+  {% else %}
+    <p class="muted">原件没有附属条目。</p>
+  {% endfor %}
+
+  <h2>备注（已撤回的备注不可继承）</h2>
+  {% for item in page.remarks %}
+    {% set r = item.row %}
+    <div class="row-item {% if not item.inheritable %}disabled{% endif %}">
+      <label>
+        <input type="checkbox" name="remark_ids" value="{{ r.id }}"
+               {% if not item.inheritable %}disabled{% endif %}>
+        #{{ r.id }} {{ r.text }}
+        <span class="badge state-{{ r.state }}">{{ r.state }}</span>
+      </label>
+      {% if not item.inheritable %}<div class="forbidden">{{ item.forbidden_reason }}</div>{% endif %}
+    </div>
+  {% else %}
+    <p class="muted">原件没有备注。</p>
+  {% endfor %}
+
+  <p style="margin-top:16px;">
+    <button type="submit">保存为新申请</button>
+    <a class="btn secondary" href="{{ url_for('detail', application_id=page.source.id) }}">取消</a>
+  </p>
+</form>
+{% endblock %}

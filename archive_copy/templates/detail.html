@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% block title %}申请 #{{ data.application.id }}{% endblock %}
+{% block content %}
+{% set a = data.application %}
+<h1>申请 #{{ a.id }} —— {{ a.title }}</h1>
+<p class="muted">
+  范围 <span class="badge scope-{{ a.scope }}">{{ a.scope }}</span> ·
+  状态 {{ a.status }} ·
+  来源 {% if a.source_id %}<a href="{{ url_for('detail', application_id=a.source_id) }}">#{{ a.source_id }}</a>{% else %}原件{% endif %}
+  · 更新于 {{ a.updated_at[11:19] }}
+</p>
+
+<h2>正文</h2>
+<p>{{ a.body or '（空——可选字段被清空后保持为空）' }}</p>
+
+<h2>附属条目（{{ data.attachments|length }}）</h2>
+<table>
+  <tr><th>ID</th><th>名称</th><th>内容</th><th>范围</th></tr>
+  {% for att in data.attachments %}
+  <tr>
+    <td>{{ att.id }}</td><td>{{ att.name }}</td><td>{{ att.content }}</td>
+    <td><span class="badge scope-{{ att.scope }}">{{ att.scope }}</span></td>
+  </tr>
+  {% else %}
+  <tr><td colspan="4" class="muted">无附属条目（未勾选携带即明确不存在）</td></tr>
+  {% endfor %}
+</table>
+
+<h2>备注（{{ data.remarks|length }}）</h2>
+<table>
+  <tr><th>ID</th><th>内容</th><th>状态</th></tr>
+  {% for r in data.remarks %}
+  <tr>
+    <td>{{ r.id }}</td><td>{{ r.text }}</td>
+    <td><span class="badge state-{{ r.state }}">{{ r.state }}</span></td>
+  </tr>
+  {% else %}
+  <tr><td colspan="3" class="muted">无备注</td></tr>
+  {% endfor %}
+</table>
+
+<h2>状态事件（复查依据）</h2>
+<table>
+  <tr><th>#</th><th>旧状态</th><th>新状态</th><th>说明</th><th>时间</th></tr>
+  {% for e in data.status_events %}
+  <tr>
+    <td>{{ e.id }}</td><td>{{ e.old_status or '—' }}</td><td>{{ e.new_status }}</td>
+    <td>{{ e.note }}</td><td>{{ e.created_at[11:19] }}</td>
+  </tr>
+  {% endfor %}
+</table>
+
+<p>
+  <a class="btn" href="{{ url_for('copy', source_id=a.id) }}">复制为新申请</a>
+  <a class="btn secondary" href="{{ url_for('batches', application_id=a.id) }}">复制审计批次（{{ batches|length }}）</a>
+  <a class="btn secondary" href="{{ url_for('index') }}">返回列表</a>
+</p>
+{% endblock %}
