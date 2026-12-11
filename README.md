@@ -1476,6 +1476,8 @@ Note that setting root key is required when setting a metadata.
 
 You can control circular associations with `within` option. `within` option is a nested Hash such as `{book: {authors: books}}`. In this example, Alba serializes a book's authors' books. This means you can reference `BookResource` from `AuthorResource` and vice versa. This is really powerful when you have a complex data structure and serialize certain parts of it.
 
+Within one serialization, an object reached more than once with the same resource and `within` setting is expanded only once. Later references reuse the completed Hash. When an association points back to an object that is still being serialized, Alba omits that edge instead of treating the partially built Hash as a finished result. This keeps shared object graphs bounded and makes bidirectional associations return instead of recursing forever.
+
 For more details, please refer to [test code](https://github.com/okuramasafumi/alba/blob/main/test/usecases/circular_association_test.rb)
 
 ### Types

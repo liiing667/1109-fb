@@ -56,18 +56,19 @@ module Alba
     # @param target [Object] the object having an association method
     # @param within [Hash] determines what associations to be serialized. If not set, it serializes all associations.
     # @param params [Hash] user-given Hash for arbitrary data
+    # @param context [Alba::SerializationContext, nil] internal serialization context
     # @return [Hash]
-    def to_h(target, within: nil, params: {})
+    def to_h(target, within: nil, params: {}, context: nil)
       params = params.merge(@params)
       object = object_from(target, params)
       return if object.nil?
 
       if @resource.is_a?(Proc)
-        return to_h_with_each_resource(object, within, params) if object.is_a?(Enumerable)
+        return to_h_with_each_resource(object, within, params, context) if object.is_a?(Enumerable)
 
-        @resource.call(object).new(object, within: within, params: params, with_traits: @with_traits).to_h
+        @resource.call(object).new(object, within: within, params: params, with_traits: @with_traits, context: context).to_h
       else
-        to_h_with_constantize_resource(object, within, params)
+        to_h_with_constantize_resource(object, within, params, context)
       end
     end
 
@@ -106,15 +107,16 @@ module Alba
       end
     end
 
-    def to_h_with_each_resource(object, within, params)
-      object.map do |item|
-        @resource.call(item).new(item, within: within, params: params, with_traits: @with_traits).to_h
+    def to_h_with_each_resource(object, within, params, context)
+      object.each_with_object([]) do |item, results|
+        value = @resource.call(item).new(item, within: within, params: params, with_traits: @with_traits, context: context).to_h
+        results << value unless value.equal?(Alba::REMOVE_KEY)
       end
     end
 
-    def to_h_with_constantize_resource(object, within, params)
+    def to_h_with_constantize_resource(object, within, params, context)
       @resource = constantize(@resource)
-      @resource.new(object, params: params, within: within, with_traits: @with_traits).to_h
+      @resource.new(object, params: params, within: within, with_traits: @with_traits, context: context).to_h
     end
   end
 end

@@ -51,11 +51,13 @@ module Alba
       # @param within [Alba::WITHIN_DEFAULT, Hash, Array, nil, false, true]
       #   determines what associations to be serialized. If not set, it serializes all associations.
       # @param with_traits [Symbol, Array<Symbol>, nil] specified traits
-      def initialize(object, params: EMPTY_HASH, within: WITHIN_DEFAULT, with_traits: nil)
+      # @param context [Alba::SerializationContext, nil] internal serialization context
+      def initialize(object, params: EMPTY_HASH, within: WITHIN_DEFAULT, with_traits: nil, context: nil)
         @object = object
         @params = params
         @within = within
         @with_traits = with_traits
+        @context = context
         _setup
       end
 
@@ -105,8 +107,19 @@ module Alba
       # A Hash for serialization
       #
       # @return [Hash]
-      def serializable_hash
-        Alba.collection?(@object) ? serializable_hash_for_collection : attributes_to_hash(@object, {})
+      def serializable_hash # rubocop:disable Metrics/MethodLength
+        context = @context || SerializationContext.new
+        previous_context = @context
+        @context = context
+        begin
+          if Alba.collection?(@object)
+            serializable_hash_for_collection(context)
+          else
+            attributes_to_hash(@object, {}, context)
+          end
+        ensure
+          @context = previous_context
+        end
       end
       alias to_h serializable_hash
 
@@ -121,7 +134,7 @@ module Alba
           resource_class.instance_variable_set(:@_attributes, {})
           resource_class.class_eval(&body)
           resource_class.transform_keys(@_transform_type) unless @_transform_type == :none
-          hash.merge!(resource_class.new(obj, params: params, within: @within).serializable_hash)
+          hash.merge!(resource_class.new(obj, params: params, within: @within, context: @context).serializable_hash)
         end
       end
 
@@ -149,15 +162,44 @@ module Alba
         block ? instance_eval(&block).merge(meta) : meta
       end
 
-      def serializable_hash_for_collection
+      def serializable_hash_for_collection(context = @context) # rubocop:disable Metrics/MethodLength, Metrics/AbcSize
+        return build_serializable_hash_for_collection(context) if context.nil?
+
+        key = serialization_cache_key(@object) + [:collection]
+        entry = context[key]
+
+        case entry&.state
+        when :done
+          return entry.value
+        when :in_progress
+          return Alba::REMOVE_KEY
+        end
+
+        context.start(key)
+        completed = false
+        begin
+          result = build_serializable_hash_for_collection(context)
+          context.finish(key, result)
+          completed = true
+          result
+        ensure
+          context.abort(key) unless completed
+        end
+      end
+
+      def build_serializable_hash_for_collection(context) # rubocop:disable Metrics/MethodLength
         if @_collection_key
-          @object.to_h do |item|
+          @object.each_with_object({}) do |item, result|
             k = item.public_send(@_collection_key)
             key = Alba.regularize_key(k)
-            [key, attributes_to_hash(item, {})]
+            value = attributes_to_hash(item, {}, context)
+            result[key] = value unless value.equal?(Alba::REMOVE_KEY)
           end
         else
-          @object.map { |obj| attributes_to_hash(obj, {}) }
+          @object.each_with_object([]) do |obj, result|
+            value = attributes_to_hash(obj, {}, context)
+            result << value unless value.equal?(Alba::REMOVE_KEY)
+          end
         end
       end
 
@@ -194,7 +236,35 @@ module Alba
         @_transforming_root_key
       end
 
-      def attributes_to_hash(obj, hash)
+      def attributes_to_hash(obj, hash, context = @context) # rubocop:disable Metrics/MethodLength, Metrics/AbcSize
+        return attributes_to_hash_without_cache(obj, hash) if context.nil?
+
+        key = serialization_cache_key(obj)
+        entry = context[key]
+
+        case entry&.state
+        when :done
+          return entry.value
+        when :in_progress
+          # The object is on the current serialization stack. Returning a
+          # partially built Hash here would make it look like a completed,
+          # reusable result, so omit this edge instead.
+          return Alba::REMOVE_KEY
+        end
+
+        context.start(key)
+        completed = false
+        begin
+          result = attributes_to_hash_without_cache(obj, hash)
+          context.finish(key, result)
+          completed = true
+          result
+        ensure
+          context.abort(key) unless completed
+        end
+      end
+
+      def attributes_to_hash_without_cache(obj, hash)
         @_attributes.each do |key, attribute|
           set_key_and_attribute_body_from(obj, key, attribute, hash)
         rescue ::Alba::Error, FrozenError, TypeError
@@ -203,6 +273,14 @@ module Alba
           handle_error(e, obj, key, attribute, hash)
         end
         @with_traits.nil? ? hash : hash.merge!(hash_from_traits(obj))
+      end
+
+      def serialization_cache_key(obj)
+        resource_identity = self.class.instance_variable_get(:@_serialization_identity) || self.class
+        @_serialization_cache_key ||= [resource_identity, @within, @params, @with_traits]
+        # Object identity, not equality: independent objects with the same name
+        # or fields must not share a cache entry.
+        @_serialization_cache_key + [obj.__id__]
       end
 
       # Default implementation for selecting attributes
@@ -252,9 +330,12 @@ module Alba
         value = case attribute
                 when Symbol then fetch_attribute_from_object_and_resource(obj, attribute)
                 when Proc then instance_exec(obj, &attribute)
-                when Alba::Association then yield_if_within(attribute.name.to_sym) { |within| attribute.to_h(obj, params: params, within: within) }
+                when Alba::Association
+                  yield_if_within(attribute.name.to_sym) do |within|
+                    attribute.to_h(obj, params: params, within: within, context: @context)
+                  end
                 when TypedAttribute then attribute.value(object: obj) { |attr| fetch_attribute(obj, key, attr) }
-                when NestedAttribute then attribute.value(object: obj, params: params, within: @within)
+                when NestedAttribute then attribute.value(object: obj, params: params, within: @within, context: @context)
                 when ConditionalAttribute then attribute.with_passing_condition(resource: self, object: obj) { |attr| fetch_attribute(obj, key, attr) }
                   # :nocov:
                 else raise ::Alba::Error, "Unsupported type of attribute: #{attribute.class}"

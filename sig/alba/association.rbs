@@ -32,15 +32,16 @@ module Alba
     def to_h: (
       untyped target,
       ?within: within,
-      ?params: generic_hash
-    ) -> (generic_hash | Array[generic_hash] | nil)
+      ?params: generic_hash,
+      ?context: SerializationContext?
+    ) -> untyped
 
     private
 
     def object_from: (untyped target, generic_hash params) -> untyped
     def constantize: (Class | Symbol | String resource) -> Class
     def resource_from: (String? nesting, Alba::transform_type key_transformation, (^() [self: singleton(::Alba::Resource)] -> void)? block, Module? helper) -> Alba::resource_class
-    def to_h_with_each_resource: (Enumerable[untyped] object, within within, generic_hash params) -> Array[generic_hash]
-    def to_h_with_constantize_resource: (untyped object, within within, generic_hash params) -> generic_hash
+    def to_h_with_each_resource: (Enumerable[untyped] object, within within, generic_hash params, SerializationContext? context) -> Array[generic_hash]
+    def to_h_with_constantize_resource: (untyped object, within within, generic_hash params, SerializationContext? context) -> untyped
   end
 end

@@ -58,21 +58,25 @@ module Alba
       @params: generic_hash
       @within: untyped
       @with_traits: Symbol | Array[Symbol] | nil
+      @context: SerializationContext?
 
-      def initialize: (untyped, ?params: generic_hash, ?within: within, ?with_traits: Symbol | Array[Symbol] | nil) -> void
+      def initialize: (untyped, ?params: generic_hash, ?within: within, ?with_traits: Symbol | Array[Symbol] | nil, ?context: SerializationContext?) -> void
       include _InstanceMethods
 
       def hash_from_traits: (untyped) -> generic_hash
       def serialize_with: (untyped) -> String
       def hash_with_metadata: (generic_hash, generic_hash) -> generic_hash
       def _metadata: (metadata_proc?, generic_hash) -> generic_hash
-      def serializable_hash_for_collection: () -> (Array[generic_hash] | Hash[root_key_type, generic_hash])
+      def serializable_hash_for_collection: (?SerializationContext? context) -> untyped
+      def build_serializable_hash_for_collection: (SerializationContext? context) -> (Array[generic_hash] | Hash[root_key_type, generic_hash])
       def fetch_key: () -> root_key_type
       def _key_for_collection: () -> root_key_type
       def _key: () -> root_key_type
       def resource_name: (?pluralized: bool) -> String
       def transforming_root_key?: () -> bool
-      def attributes_to_hash: (untyped, generic_hash) -> generic_hash
+      def attributes_to_hash: (untyped, generic_hash, ?SerializationContext? context) -> untyped
+      def attributes_to_hash_without_cache: (untyped, generic_hash) -> generic_hash
+      def serialization_cache_key: (untyped) -> Array[untyped]
       def select: (key_type, untyped, attribute) -> bool
       def set_key_and_attribute_body_from: (untyped, untyped, attribute, generic_hash) -> void
       def do_select: (key_type, untyped, attribute) -> bool

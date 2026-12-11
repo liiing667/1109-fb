@@ -3,6 +3,7 @@
 require 'json'
 require_relative 'alba/version'
 require_relative 'alba/errors'
+require_relative 'alba/serialization_context'
 require_relative 'alba/resource'
 require_relative 'alba/deprecation'
 
@@ -112,11 +113,13 @@ module Alba
     # @param block [Block] resource body
     # @return [Class<Alba::Resource>] resource class
     def resource_class(helper: nil, key_transformation: :none, &block)
-      klass = Class.new(resolved_default_superclass) # : Class & Alba::resource_class
+      superclass = resolved_default_superclass
+      klass = Class.new(superclass) # : Class & Alba::resource_class
       klass.include(Alba::Resource)
       klass.helper(helper) if helper
       klass.transform_keys(key_transformation)
       klass.class_eval(&block) if block
+      klass.instance_variable_set(:@_serialization_identity, [block, helper, key_transformation, superclass]) if block
       klass
     end
 
@@ -223,13 +226,13 @@ module Alba
     #   Otherwise, it raises an ArgumentError
     # @return [Alba::Resource] resource class with `object` as its target object
     # @raise [ArgumentError] if `with` argument is not one of `:inference`, Proc or Class
-    def resource_for(object, params: {}, with: :inference, &block)
-      _resource_for(object, params: params, with: with, &block)
+    def resource_for(object, params: {}, with: :inference, context: nil, &block)
+      _resource_for(object, params: params, with: with, context: context, &block)
     end
 
     private
 
-    def _resource_for(object, params: {}, with: :inference, &block) # rubocop:disable Metrics/MethodLength
+    def _resource_for(object, params: {}, with: :inference, context: nil, &block) # rubocop:disable Metrics/MethodLength
       klass = if block
                 resource_class(&block)
               else
@@ -241,7 +244,7 @@ module Alba
                 end
               end
 
-      klass.new(object, params: params)
+      klass.new(object, params: params, context: context)
     end
 
     def inflector_from(name_or_module)
@@ -297,8 +300,9 @@ module Alba
     end
 
     def hashify_collection(collection, with, root_key, &block)
+      context = SerializationContext.new
       array = collection.map do |obj|
-        resource = resource_for(obj, with: with, &block)
+        resource = resource_for(obj, with: with, context: context, &block)
         raise Alba::Error if resource.nil?
 
         resource.to_h

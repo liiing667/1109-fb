@@ -15,7 +15,8 @@ module Alba
     def value: (
       object: untyped,
       params: generic_hash,
-      within: within
-    ) -> generic_hash
+      within: within,
+      ?context: SerializationContext?
+    ) -> untyped
   end
 end

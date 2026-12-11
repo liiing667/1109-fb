@@ -1,0 +1,10 @@
+module Alba
+  # Tracks in-progress and completed objects during one serialization run.
+  class SerializationContext
+    def initialize: () -> void
+    def []: (untyped key) -> untyped
+    def start: (untyped key) -> void
+    def finish: (untyped key, untyped value) -> void
+    def abort: (untyped key) -> void
+  end
+end

@@ -19,13 +19,15 @@ module Alba
     # @param object [Object] the object being serialized
     # @param params [Hash] params Hash inherited from Resource
     # @param within [Object, nil, false, true] determines what associations to be serialized. If not set, it serializes all associations.
+    # @param context [Alba::SerializationContext, nil] internal serialization context
     # @return [Hash] hash serialized from running the class body in the object
-    def value(object:, params:, within:)
+    def value(object:, params:, within:, context: nil)
       resource_class = Class.new(@klass)
+      resource_class.instance_variable_set(:@_serialization_identity, [@klass, @block, @key_transformation])
       resource_class.instance_variable_set(:@_attributes, {}) # reset
       resource_class.transform_keys(@key_transformation)
       resource_class.class_eval(&@block)
-      resource_class.new(object, params: params, within: within).serializable_hash
+      resource_class.new(object, params: params, within: within, context: context).serializable_hash
     end
   end
 end

@@ -15,7 +15,7 @@ module Alba
   interface _ResourceClass
     include Resource::_ClassMethods
 
-    def new: (Object? object, ?params: generic_hash, ?within: within, ?with_traits: Symbol | Array[Symbol] | nil) -> Resource::_InstanceMethods
+    def new: (Object? object, ?params: generic_hash, ?within: within, ?with_traits: Symbol | Array[Symbol] | nil, ?context: SerializationContext?) -> Resource::_InstanceMethods
     def class_eval: () { () [self: singleton(Resource)] -> void } -> void
   end
 
@@ -61,10 +61,10 @@ module Alba
   def self.register_type: (Symbol | Class, ?check: Alba::Type::check, ?converter: Alba::Type::converter, ?auto_convert: bool) -> void
   def self.find_type: (Symbol | Class) -> Type
   def self.reset!: () -> void
-  def self.resource_for: (untyped, ?params: generic_hash, ?with: with_type) -> Resource::_InstanceMethods
+  def self.resource_for: (untyped, ?params: generic_hash, ?with: with_type, ?context: SerializationContext?) -> Resource::_InstanceMethods
                        | (untyped, ?params: generic_hash, ?with: with_type) ?{ () [self: singleton(Resource)] -> void } -> untyped
 
-  def self._resource_for: (untyped, ?params: generic_hash, ?with: with_type) ?{ () [self: singleton(Resource)] -> void } -> Resource::_InstanceMethods
+  def self._resource_for: (untyped, ?params: generic_hash, ?with: with_type, ?context: SerializationContext?) ?{ () [self: singleton(Resource)] -> void } -> Resource::_InstanceMethods
   def self.inflector_from: (:default | :active_support | :dry | _Inflector | nil) -> inflector_type
   def self.set_encoder_from_backend: () -> encoder_type
   def self.try_oj: (mode: Symbol) -> encoder_type
