@@ -189,6 +189,22 @@ class AbstractOperation(metaclass=abc.ABCMeta):
         )
         return response_definition
 
+    def get_content_types(self, status_code=None) -> t.List[str]:
+        """Return the response content types that can be produced for a status code.
+
+        The default implementation returns the content types defined on the operation level.
+        Formats that support per-response content types can override this method.
+        """
+        return list(self.produces or [])
+
+    def produces_for_status(self, status_code=None) -> t.List[str]:
+        """Alias for :meth:`get_content_types`."""
+        return self.get_content_types(status_code)
+
+    def response_content_types(self, status_code=None) -> t.List[str]:
+        """Alias for :meth:`get_content_types`."""
+        return self.get_content_types(status_code)
+
     @abc.abstractmethod
     def response_schema(self, status_code=None, content_type=None):
         """
@@ -215,21 +231,26 @@ class AbstractOperation(metaclass=abc.ABCMeta):
         validator (for example).
         """
 
-    def get_mimetype(self):
+    def get_mimetype(self, status_code=None):
         """
         If the endpoint has no 'produces' then the default is
         'application/json'.
 
         :rtype str
         """
+        produces = (
+            self.get_content_types(status_code)
+            if status_code is not None
+            else self.produces
+        )
         # TODO: don't default
-        if all_json(self.produces):
+        if all_json(produces):
             try:
-                return self.produces[0]
+                return produces[0]
             except IndexError:
                 return DEFAULT_MIMETYPE
-        elif len(self.produces) == 1:
-            return self.produces[0]
+        elif len(produces) == 1:
+            return produces[0]
         else:
             return DEFAULT_MIMETYPE
 

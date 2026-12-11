@@ -9,7 +9,7 @@ from http import HTTPStatus
 from connexion.datastructures import MediaTypeDict, NoContent
 from connexion.operations.abstract import AbstractOperation
 from connexion.uri_parsing import OpenAPIURIParser
-from connexion.utils import build_example_from_schema, deep_get
+from connexion.utils import build_example_from_schema, deep_get, split_content_type
 
 logger = logging.getLogger("connexion.operations.openapi3")
 
@@ -92,7 +92,9 @@ class OpenAPIOperation(AbstractOperation):
         #      but we need to refactor to support mimetypes by response code
         response_content_types = []
         for _, defn in self._responses.items():
-            response_content_types += defn.get("content", {}).keys()
+            for content_type in defn.get("content", {}):
+                if content_type not in response_content_types:
+                    response_content_types.append(content_type)
         self._produces = response_content_types
         self._consumes = None
 
@@ -133,6 +135,12 @@ class OpenAPIOperation(AbstractOperation):
     def produces(self):
         return self._produces
 
+    def get_content_types(self, status_code=None) -> t.List[str]:
+        if status_code is None:
+            return list(self._produces)
+        response_definition = self.response_definition(status_code)
+        return list(response_definition.get("content") or {})
+
     def with_definitions(self, schema: dict):
         if self.components:
             schema.setdefault("schema", {})
@@ -142,7 +150,17 @@ class OpenAPIOperation(AbstractOperation):
     def response_schema(self, status_code=None, content_type=None):
         response_definition = self.response_definition(status_code, content_type)
         content_definition = response_definition.get("content", response_definition)
-        content_definition = content_definition.get(content_type, content_definition)
+        if content_type:
+            mime_type, _ = split_content_type(content_type)
+            content_definition = content_definition.get(
+                content_type,
+                content_definition.get(mime_type, content_definition),
+            )
+        elif content_definition:
+            # Fall back to the first content definition if no content type was provided.
+            first_content_type = next(iter(content_definition), None)
+            if first_content_type is not None:
+                content_definition = content_definition[first_content_type]
         if "schema" in content_definition:
             return self.with_definitions(content_definition).get("schema", {})
         return {}

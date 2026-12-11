@@ -9,6 +9,8 @@ import os
 import sys
 import typing
 import typing as t
+from collections.abc import AsyncIterable, AsyncIterator, Iterator
+from fnmatch import fnmatchcase
 
 import yaml
 from starlette.routing import compile_path
@@ -340,6 +342,172 @@ def split_content_type(
     else:
         mime_type = content_type
     return mime_type, encoding
+
+
+def normalize_mime_type(mime_type: t.Optional[str]) -> t.Optional[str]:
+    """Return the lowercased mime type without parameters."""
+    if not mime_type:
+        return None
+    base_mime_type, _ = split_content_type(mime_type)
+    if not base_mime_type:
+        return None
+    return base_mime_type.strip().lower()
+
+
+def media_type_matches(media_range: str, media_type: str) -> bool:
+    """Return whether ``media_type`` matches an HTTP media range.
+
+    Media ranges may contain wildcards, for example ``*/*``, ``text/*`` or
+    ``application/*+json``.
+    """
+    media_range = normalize_mime_type(media_range)  # type: ignore[assignment]
+    media_type = normalize_mime_type(media_type)  # type: ignore[assignment]
+    if media_range is None or media_type is None:
+        return False
+    if media_range == "*/*":
+        return True
+    if media_range == media_type:
+        return True
+    return fnmatchcase(media_type, media_range)
+
+
+def _parse_accept_header(
+    value: t.Optional[str],
+) -> t.List[t.Tuple[str, float, int]]:
+    if not value or not value.strip():
+        return []
+
+    parsed: t.List[t.Tuple[str, float, int]] = []
+    for index, part in enumerate(value.split(",")):
+        fields = part.split(";")
+        media_range = fields[0].strip().lower()
+        if "/" not in media_range:
+            continue
+
+        quality = 1.0
+        for parameter in fields[1:]:
+            name, separator, parameter_value = parameter.partition("=")
+            if separator and name.strip().lower() == "q":
+                try:
+                    quality = float(parameter_value.strip())
+                except ValueError:
+                    quality = 0.0
+                break
+
+        parsed.append((media_range, quality, index))
+
+    return parsed
+
+
+def parse_accept_header(value: t.Optional[str]) -> t.List[t.Tuple[str, float]]:
+    """Parse an Accept header into media ranges ordered by preference.
+
+    The returned media ranges are normalized and entries with a quality value of zero are
+    omitted. More specific ranges are preferred when quality values are equal.
+    """
+    parsed = [
+        (media_range, quality)
+        for media_range, quality, _ in _parse_accept_header(value)
+        if quality > 0
+    ]
+
+    def specificity(media_range: str) -> int:
+        if media_range == "*/*":
+            return 0
+        if "*" in media_range:
+            return 1
+        return 2
+
+    parsed.sort(key=lambda item: (-item[1], -specificity(item[0])))
+    return parsed
+
+
+_NO_ACCEPTABLE_TYPE = object()
+
+
+def _specificity(media_range: str) -> int:
+    if media_range == "*/*":
+        return 0
+    if "*" in media_range:
+        return 1
+    return 2
+
+
+def get_acceptable_content_types(
+    available_content_types: t.Iterable[str], accept: t.Optional[str]
+) -> t.Optional[t.List[str]]:
+    """Return the acceptable content types in order of client preference.
+
+    ``None`` is returned if the request does not contain an Accept preference. An empty list
+    means that none of the available content types is acceptable.
+    """
+    if accept is None or not accept.strip():
+        return None
+
+    media_ranges = _parse_accept_header(accept)
+    if not media_ranges:
+        return []
+
+    available = list(available_content_types)
+    scored_content_types = []
+    for available_index, content_type in enumerate(available):
+        best_match = None
+        for media_range, quality, range_index in media_ranges:
+            if not (
+                media_type_matches(media_range, content_type)
+                or media_type_matches(content_type, media_range)
+            ):
+                continue
+            # The most specific matching media range determines the quality for this content
+            # type. This ensures that an explicit ``application/json;q=0`` cannot be overridden
+            # by a ``*/*`` entry.
+            candidate = (_specificity(media_range), quality, -range_index)
+            if best_match is None or candidate > best_match[0]:
+                best_match = (candidate, range_index)
+
+        if best_match is None or best_match[0][1] <= 0:
+            continue
+
+        specificity, quality, _range_index = best_match[0]
+        scored_content_types.append(
+            (quality, specificity, best_match[1], available_index, content_type)
+        )
+
+    scored_content_types.sort(key=lambda item: (-item[0], -item[1], item[2], item[3]))
+    return [content_type for *_score, content_type in scored_content_types]
+
+
+def match_accept_header(
+    available_content_types: t.Iterable[str], accept: t.Optional[str]
+) -> t.Union[str, None, object]:
+    """Pick a content type from ``available_content_types`` based on an Accept header.
+
+    :return: The most preferred matching content type, ``None`` if the client has no
+        Accept preference, or ``_NO_ACCEPTABLE_TYPE`` if none of the available content types
+        is acceptable.
+    """
+    acceptable = get_acceptable_content_types(available_content_types, accept)
+    if acceptable is None:
+        return None
+    if not acceptable:
+        return _NO_ACCEPTABLE_TYPE
+    return acceptable[0]
+
+
+def is_streaming(data: t.Any) -> bool:
+    """Return whether ``data`` should be streamed instead of serialized as a whole."""
+    if isinstance(data, (str, bytes, bytearray, dict, list, tuple)):
+        return False
+    if isinstance(
+        data,
+        (
+            Iterator,
+            AsyncIterator,
+            AsyncIterable,
+        ),
+    ):
+        return True
+    return bool(hasattr(data, "read") and callable(getattr(data, "read")))
 
 
 def coerce_type(param, value, parameter_type, parameter_name=None):

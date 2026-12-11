@@ -31,11 +31,12 @@ class ResponseValidationOperation:
         self._validator_map.update(validator_map or {})
 
     def extract_content_type(
-        self, headers: t.List[t.Tuple[bytes, bytes]]
+        self, headers: t.List[t.Tuple[bytes, bytes]], status: t.Optional[int] = None
     ) -> t.Tuple[str, str]:
         """Extract the mime type and encoding from the content type headers.
 
         :param headers: Headers from ASGI scope
+        :param status: Response status code
 
         :return: A tuple of mime type, encoding
         """
@@ -44,30 +45,57 @@ class ResponseValidationOperation:
         if mime_type is None:
             # Content-type header is not required. Take a best guess.
             try:
-                mime_type = self._operation.produces[0]
-            except IndexError:
+                content_types = self._operation.get_content_types(status)
+            except Exception:
+                try:
+                    content_types = self._operation.produces
+                except Exception:
+                    content_types = []
+            if content_types:
+                mime_type, _ = utils.split_content_type(content_types[0])
+            else:
                 mime_type = "application/octet-stream"
         if encoding is None:
             encoding = "utf-8"
 
         return mime_type, encoding
 
-    def validate_mime_type(self, mime_type: str) -> None:
+    def validate_mime_type(
+        self, mime_type: str, status: t.Optional[int] = None
+    ) -> None:
         """Validate the mime type against the spec if it defines which mime types are produced.
 
         :param mime_type: mime type from content type header
+        :param status: Response status code
         """
-        if not self._operation.produces:
+        try:
+            content_types = self._operation.get_content_types(status)
+        except Exception:
+            content_types = self._operation.produces
+        if not content_types:
             return
 
         media_type_dict = MediaTypeDict(
-            [(p.lower(), None) for p in self._operation.produces]
+            [(p.lower(), None) for p in content_types]
         )
         if mime_type.lower() not in media_type_dict:
             raise NonConformingResponseHeaders(
                 detail=f"Invalid Response Content-type ({mime_type}), "
-                f"expected {self._operation.produces}",
+                f"expected {content_types}",
             )
+
+    @staticmethod
+    def is_streaming_response(headers: t.List[t.Tuple[bytes, bytes]]) -> bool:
+        """Return whether the response is streamed instead of sent as a single body."""
+        header_dict = {}
+        for key, value in headers:
+            header_dict[key.decode("latin-1").lower()] = value.decode("latin-1")
+        if header_dict.get("transfer-encoding", "").lower() == "chunked":
+            return True
+        # Starlette and Flask responses with a known body set a Content-Length header. A
+        # response without one is either empty or streamed, and buffering it for validation
+        # would defeat the purpose of streaming.
+        return "content-length" not in header_dict
 
     @staticmethod
     def validate_required_headers(
@@ -93,16 +121,21 @@ class ResponseValidationOperation:
 
             if message["type"] == "http.response.start":
                 headers = message["headers"]
+                status = message["status"]
 
-                mime_type, encoding = self.extract_content_type(headers)
-                if message["status"] < 400:
-                    self.validate_mime_type(mime_type)
+                mime_type, encoding = self.extract_content_type(headers, status)
+                if status < 400:
+                    self.validate_mime_type(mime_type, status)
 
-                status = str(message["status"])
+                response_status = str(status)
                 response_definition = self._operation.response_definition(
-                    status, mime_type
+                    response_status, mime_type
                 )
                 self.validate_required_headers(headers, response_definition)
+
+                if status in (204, 304) or self.is_streaming_response(headers):
+                    # Do not buffer a response that has no body or is streamed.
+                    return await send(message)
 
                 # Validate body
                 try:
@@ -115,9 +148,13 @@ class ResponseValidationOperation:
                 else:
                     validator = body_validator(
                         scope,
-                        schema=self._operation.response_schema(status, mime_type),
+                        schema=self._operation.response_schema(
+                            response_status, mime_type
+                        ),
                         nullable=utils.is_nullable(
-                            self._operation.response_definition(status, mime_type)
+                            self._operation.response_definition(
+                                response_status, mime_type
+                            )
                         ),
                         encoding=encoding,
                     )

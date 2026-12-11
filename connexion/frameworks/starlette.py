@@ -5,8 +5,10 @@ import typing as t
 import starlette.convertors
 from starlette.responses import JSONResponse as StarletteJSONResponse
 from starlette.responses import Response as StarletteResponse
+from starlette.responses import StreamingResponse as StarletteStreamingResponse
 from starlette.types import Receive, Scope
 
+from connexion import utils
 from connexion.frameworks.abstract import Framework
 from connexion.lifecycle import ConnexionRequest
 from connexion.uri_parsing import AbstractURIParser
@@ -35,16 +37,30 @@ class Starlette(Framework):
         headers: t.Optional[dict] = None,
         status_code: t.Optional[int] = None,
     ):
-        if isinstance(data, dict) or isinstance(data, list):
+        if status_code is None:
+            status_code = 200
+        if utils.is_streaming(data):
+            response_cls = StarletteStreamingResponse
+        elif isinstance(data, (dict, list)) and (
+            content_type is None
+            or utils.is_json_mimetype(utils.normalize_mime_type(content_type))
+        ):
             response_cls = StarletteJSONResponse
         else:
             response_cls = StarletteResponse
 
+        kwargs = {
+            "content": data,
+            "status_code": status_code,
+            "media_type": content_type,
+            "headers": headers,
+        }
+        if response_cls is StarletteStreamingResponse:
+            # StreamingResponse uses ``content`` as positional argument as well.
+            kwargs.pop("content")
+            return response_cls(data, **kwargs)
         return response_cls(
-            content=data,
-            status_code=status_code,
-            media_type=content_type,
-            headers=headers,
+            **kwargs,
         )
 
     @staticmethod

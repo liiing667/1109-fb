@@ -52,7 +52,22 @@ class Flask(Framework):
             "status": status_code,
         }
         kwargs = {k: v for k, v in kwargs.items() if v is not None}
-        return flask.current_app.response_class(**kwargs)
+        response = flask.current_app.response_class(**kwargs)
+
+        has_explicit_content_type = any(
+            isinstance(key, str) and key.lower() == "content-type"
+            for key in (headers or {})
+        )
+        if (
+            not content_type
+            and not has_explicit_content_type
+            and status_code is not None
+            and (status_code in (204, 304) or status_code < 200)
+        ):
+            # Flask adds a default Content-Type even for responses that cannot contain a body.
+            # Remove it so the headers match the bodyless response.
+            response.headers.pop("Content-Type", None)
+        return response
 
     @staticmethod
     def get_request(*, uri_parser: AbstractURIParser, **kwargs) -> WSGIRequest:  # type: ignore

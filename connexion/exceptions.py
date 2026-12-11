@@ -172,6 +172,17 @@ class UnsupportedMediaTypeProblem(ClientProblem):
         super().__init__(status=415, title="Unsupported Media Type", detail=detail)
 
 
+class NotAcceptableProblem(ClientProblem):
+    """Problem class for 406 Not Acceptable errors which are raised when Connexion cannot
+    produce a response matching the Accept header of the request."""
+
+    def __init__(self, detail: t.Optional[str] = None):
+        super().__init__(status=406, title="Not Acceptable", detail=detail)
+
+
+NotAcceptable = NotAcceptableProblem
+
+
 # SERVER ERRORS (5XX)
 
 
