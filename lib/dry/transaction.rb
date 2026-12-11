@@ -12,8 +12,31 @@ require "dry/transaction/errors"
 module Dry
   # Business transaction DSL
   module Transaction
+    NESTING_KEY = :dry_transaction_nesting_depth
+
     def self.included(klass)
       klass.include(Dry::Transaction())
+    end
+
+    # Track whether we are currently running inside a transaction step.
+    #
+    # Nested transactions need to keep their StepFailure wrapper so the outer
+    # step can preserve the actual failing step. The public `#call` API, on the
+    # other hand, has always returned the plain failure value, so only unwrap
+    # wrappers at the outermost call.
+    #
+    # @api private
+    def self.nested?
+      Thread.current[NESTING_KEY].to_i.positive?
+    end
+
+    # @api private
+    def self.with_nested
+      depth = Thread.current[NESTING_KEY].to_i
+      Thread.current[NESTING_KEY] = depth + 1
+      yield
+    ensure
+      Thread.current[NESTING_KEY] = depth.positive? ? depth : nil
     end
   end
 

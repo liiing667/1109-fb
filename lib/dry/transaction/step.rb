@@ -50,10 +50,12 @@ module Dry
       def call(input, continue = RETURN)
         args = [input, *call_args]
 
-        if adapter.yields?
-          with_broadcast(args) { adapter.(args, &continue) }
-        else
-          continue.(with_broadcast(args) { adapter.(args) })
+        Transaction.with_nested do
+          if adapter.yields?
+            with_broadcast(args) { adapter.(args, &continue) }
+          else
+            continue.(with_broadcast(args) { adapter.(args) })
+          end
         end
       end
 
@@ -66,7 +68,8 @@ module Dry
         }.or { |value|
           Failure(
             StepFailure.(self, value) {
-              publish(:step_failed, step_name: name, args: args, value: value)
+              published_value = value.is_a?(StepFailure) ? value.value : value
+              publish(:step_failed, step_name: name, args: args, value: published_value)
             }
           )
         }
@@ -87,6 +90,23 @@ module Dry
       def operation
         adapter.operation
       end
+
+      def to_sym
+        name
+      end
+
+      def to_s
+        name.to_s
+      end
+
+      def ==(other)
+        if other.is_a?(Symbol) || other.is_a?(String)
+          name.to_s == other.to_s
+        else
+          super
+        end
+      end
+      alias_method :eql?, :==
     end
   end
 end

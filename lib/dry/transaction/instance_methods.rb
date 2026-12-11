@@ -12,6 +12,7 @@ module Dry
       attr_reader :operations
       attr_reader :listeners
       attr_reader :stack
+      attr_reader :last_failure
 
       def initialize(steps: self.class.steps, listeners: nil, **operations)
         @steps = steps.map { |step|
@@ -26,16 +27,36 @@ module Dry
       def call(input = nil, &block)
         assert_step_arity
 
+        @last_failure = nil
         result = stack.(Success(input))
+        @last_failure = result.failure? ? result.failure : nil
 
         if block
           ResultMatcher.(result, &block)
+        elsif Transaction.nested?
+          result
         else
           result.or { |step_failure|
             # Unwrap the value from the StepFailure and return it directly
-            Failure(step_failure.value)
+            Failure(step_failure.is_a?(StepFailure) ? step_failure.value : step_failure)
           }
         end
+      end
+
+      def failures
+        last_failure ? last_failure.failures : []
+      end
+
+      def failure_values
+        last_failure ? last_failure.values : []
+      end
+
+      def failure_path
+        last_failure ? last_failure.path : []
+      end
+
+      def failed_steps
+        failures.map(&:step)
       end
 
       def subscribe(listeners)
