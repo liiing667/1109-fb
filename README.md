@@ -410,6 +410,63 @@ mail.attachments.each do | attachment |
   end
 end
 ```
+
+### Building a Review Manifest for Multilingual Contract Mail
+
+Review surfaces often need more than `text_part` and `attachments`: they need
+one stable tree for a phone and web client, language fallback for translated
+parts, a path from the selected plain body to a nested alternative and an
+embedded signature document, and a reconciliation report after export and
+re-import. `Mail::Review` provides that client-neutral representation:
+
+```ruby
+mail = Mail.read('contract-review.eml')
+manifest = Mail::Review.build(mail, locale: 'zh-CN', client: :mobile)
+
+manifest[:selected_body][:text]        # decoded UTF-8 plain body actually opened
+manifest[:selected_body][:language]    #=> "zh-cn"
+manifest[:attachments].map { |item| item[:filename] } # decoded clickable names
+manifest[:inline_resources]            # CID / Content-Location resources
+manifest[:navigation][:signature_document_key]
+
+puts manifest.to_json
+```
+
+The same manifest built with `client: :web` has the same review items and
+selection; `client` only records the requesting presentation. Language
+preferences accept BCP-47 tags or an Accept-Language list, including primary
+language fallback. Parts that share a short filename in different messages
+keep their own language and decoded translation because selection is scoped
+to the parsed message.
+
+Binary attachment metadata is collected without decoding attachment bodies.
+Open a resource only when the user previews it:
+
+```ruby
+item = manifest.find_item(manifest[:navigation][:signature_document_key])
+part = mail.all_parts.find { |p| p.filename == item[:filename] }
+part.decoded # only when the preview is opened
+```
+
+After converting a message and reading it again, compare the two manifests
+item by item:
+
+```ruby
+before = Mail::Review.build(mail, locale: 'zh-CN')
+reread = Mail.new(mail.to_s)
+after  = Mail::Review.build(reread, locale: 'zh-CN')
+report = Mail::Review.reconcile(before, after)
+report[:equal]                 # true when items, selected text and footer match
+report[:changed]               # field-level differences
+report[:signature_footer]      # notes after the "-- " signature separator
+```
+
+The `tools/review_manifest` command prints the same JSON manifest for a file:
+
+```sh
+tools/review_manifest spec/fixtures/emails/review/contract_review.eml --locale=zh-CN --client=web
+```
+
 ### Writing and Sending a Multipart/Alternative (HTML and Text) Email
 
 Mail makes some basic assumptions and makes doing the common thing as

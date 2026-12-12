@@ -1,0 +1,36 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# Print the client-neutral Mail::Review manifest for an .eml file.
+#
+# Usage:
+#   tools/review_manifest path/to/message.eml [--locale=zh-CN] [--client=web]
+#
+# The command only decodes textual body parts. Binary attachment bodies are
+# not read while collecting metadata.
+
+require_relative '../lib/mail'
+
+path = ARGV.shift
+unless path && !path.start_with?('--')
+  warn 'Usage: review_manifest MESSAGE.eml [--locale=TAG] [--client=NAME]'
+  exit 2
+end
+
+options = {}
+ARGV.each do |argument|
+  key, value = argument.split('=', 2)
+  case key
+  when '--locale'
+    options[:locale] = value
+  when '--client'
+    options[:client] = value
+  else
+    warn "Unknown option: #{argument}"
+    exit 2
+  end
+end
+
+message = Mail.read(path)
+manifest = Mail::Review.build(message, options)
+puts JSON.pretty_generate(manifest.to_h)

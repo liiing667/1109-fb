@@ -11,6 +11,9 @@ Features:
 
 * Updated README to improve around sending multipart mail @kapfenho
 * Add delivery_interceptors method to Mail class to fetch registered interceptors @ghousemohamed
+* Add `Mail::Review` client-neutral review manifests for nested MIME trees,
+  language fallback, attachment/inline-resource metadata, signature navigation,
+  lazy binary attachment previews, and export/re-import reconciliation
 
 Code Improvements:
 
