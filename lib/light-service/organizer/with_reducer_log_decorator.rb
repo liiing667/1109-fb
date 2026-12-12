@@ -58,8 +58,24 @@ module LightService
         logger.info("[LightService] - executing <#{action}>")
         log_expects(action)
         log_promises(action)
+        log_default_fills(action, context)
         logger.info("[LightService] -     keys in context: "\
                     "#{extract_keys(context.keys)}")
+      end
+
+      # Audit trail: keys whose value was supplied by an `expects`
+      # default during this action's run, so every value in the
+      # context can be traced back to its source.
+      def log_default_fills(action, context)
+        return unless context.respond_to?(:default_fills)
+
+        record = context.default_fills.last
+        return unless record && record.first == action
+
+        keys = record.last.keys
+        return if keys.empty?
+
+        logger.info("[LightService] -   defaults: #{extract_keys(keys)}")
       end
 
       def log_expects(action)

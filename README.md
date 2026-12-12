@@ -644,6 +644,17 @@ end
 You can then call an action or organizer that uses an action with defaults without specifying
 the expected key that has a default.
 
+#### Lifecycle of default values
+
+A default is only materialized for the run of the action that declares it, and only when the
+key is genuinely absent from the context - a value that was explicitly provided (even `nil`
+or `false`) always wins. When the action's run is cancelled (the context fails or the
+remaining actions are skipped), the temporary defaults of that run - and only of that run -
+are discarded, so the final context only carries values with a traceable source. Actions
+that never run (because processing already stopped) do not materialize defaults at all,
+and calling an action with a plain Hash never mutates the caller's hash with temporary
+default values.
+
 ## Key Aliases
 The `aliases` macro sets up pairs of keys and aliases in an organizer. Actions can access the context using the aliases.
 

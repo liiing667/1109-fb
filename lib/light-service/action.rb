@@ -39,21 +39,32 @@ module LightService
           action_context = create_action_context(context)
           return action_context if action_context.stop_processing?
 
+          # Temporary defaults materialized for this run, if any
+          fills_record = action_context.current_default_fill
+
           # Store the action within the context
           action_context.current_action = self
 
-          Context::KeyVerifier.verify_keys(action_context, self) do
-            action_context.define_accessor_methods_for_keys(all_keys)
+          begin
+            Context::KeyVerifier.verify_keys(action_context, self) do
+              action_context.define_accessor_methods_for_keys(all_keys)
 
-            catch(:jump_when_failed) do
-              call_before_action(action_context)
+              catch(:jump_when_failed) do
+                call_before_action(action_context)
 
-              execute_action(action_context, &block)
+                execute_action(action_context, &block)
 
-              # Reset the stored action in case it was changed downstream
-              action_context.current_action = self
-              call_after_action(action_context)
+                # Reset the stored action in case it was changed downstream
+                action_context.current_action = self
+                call_after_action(action_context)
+              end
             end
+          ensure
+            # Temporary default values only belong to this action's run.
+            # When the run is cancelled (failed or the rest is skipped)
+            # they are discarded, so the context only keeps data with a
+            # traceable source.
+            discard_default_fills_if_stopped(action_context, fills_record)
           end
         end
       end
@@ -96,11 +107,32 @@ module LightService
       end
 
       def create_action_context(context)
-        usable_defaults(context).each do |ctx_key, default|
-          context[ctx_key] = extract_default(default, context)
-        end
+        action_context = LightService::Context.make(context)
 
-        LightService::Context.make(context)
+        # A cancelled round must not produce temporary side effects:
+        # no defaults are materialized when processing already stopped.
+        return action_context if action_context.stop_processing?
+
+        fills = apply_usable_defaults(action_context)
+        action_context.track_default_fill(self, fills)
+
+        action_context
+      end
+
+      def apply_usable_defaults(action_context)
+        usable_defaults(action_context)
+          .each_with_object({}) do |(ctx_key, default), fills|
+            value = extract_default(default, action_context)
+            action_context[ctx_key] = value
+            fills[ctx_key] = value
+          end
+      end
+
+      def discard_default_fills_if_stopped(context, fills_record)
+        return context unless context.stop_processing?
+
+        context.discard_default_fill(fills_record)
+        context
       end
 
       def all_keys

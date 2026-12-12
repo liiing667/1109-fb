@@ -19,6 +19,7 @@ module LightService
       @error_code = error_code
       @skip_remaining = false
       @skip_all_remaining = false
+      @default_fills = []
 
       context.to_hash.each { |k, v| self[k] = v }
     end
@@ -125,6 +126,40 @@ module LightService
       failure? || skip_remaining? || skip_all_remaining?
     end
 
+    # Records which keys were filled in by `expects` defaults, per action
+    # run, so the source of every value in the context stays traceable.
+    # Each entry is a `[action, { key => filled_value }]` pair.
+    def default_fills
+      @default_fills ||= []
+    end
+
+    # The fills recorded by the latest prepare phase on this context,
+    # so a cancelled run can discard exactly the temporary values it
+    # introduced - and nothing belonging to other rounds.
+    attr_reader :current_default_fill
+
+    def track_default_fill(action, fills)
+      @current_default_fill = nil
+      return self if fills.nil? || fills.empty?
+
+      @current_default_fill = [action, fills]
+      default_fills << @current_default_fill
+      self
+    end
+
+    # Discards the temporary default values of one recorded run. Values
+    # the action replaced with its own writes are left alone, as they
+    # are no longer temporary defaults.
+    def discard_default_fill(record)
+      return self if record.nil?
+
+      default_fills.delete_if { |entry| entry.equal?(record) }
+      record.last.each do |key, value|
+        delete(key) if key?(key) && self[key] == value
+      end
+      self
+    end
+
     def define_accessor_methods_for_keys(keys)
       return if keys.empty?
 
@@ -140,7 +175,9 @@ module LightService
       @aliases = aliases
 
       aliases.each_pair do |key, key_alias|
-        self[key_alias] = self[key]
+        # An explicitly set value always wins over the mirrored alias,
+        # re-assigning aliases must not overwrite it.
+        self[key_alias] = self[key] unless key?(key_alias)
       end
     end
 
@@ -154,11 +191,16 @@ module LightService
     end
 
     def fetch(key, default = nil, &blk)
-      self[key] ||= if block_given?
-                      super(key, &blk)
-                    else
-                      super
-                    end
+      resolved_key = aliases.key(key) || key
+      # An explicitly stored value (even `nil` or `false`) is never
+      # mistaken for a missing key nor overwritten by a default.
+      return self[key] if key?(resolved_key)
+
+      self[key] = if block_given?
+                    super(key, &blk)
+                  else
+                    super
+                  end
     end
 
     def inspect
