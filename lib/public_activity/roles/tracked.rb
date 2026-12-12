@@ -137,11 +137,43 @@ module PublicActivity
 
         include_default_actions(options)
 
+        assign_snapshots      options
         assign_globals       options
         assign_hooks         options
         assign_custom_fields options
 
         nil
+      end
+
+      # Captures one or more source attributes as immutable activity
+      # parameters when an activity is recorded.
+      #
+      # @example Capture the current material name under a canonical key
+      #   tracked snapshot: :name
+      #
+      # @example Map application-specific snapshot keys to source values
+      #   tracked snapshots: { material_name: :name, approved_by: :approver_name }
+      #
+      # Values use the same resolution rules as +:params+: exact values,
+      # symbols/methods on the tracked model, or procs.
+      def assign_snapshots(options)
+        snapshots = {}
+
+        case options[:snapshot]
+        when Symbol, String
+          snapshots[:snapshot_name] = options[:snapshot].to_sym
+        when Hash
+          snapshots.merge!(options[:snapshot])
+        end
+
+        snapshots.merge!(options[:snapshots]) if options[:snapshots].is_a?(Hash)
+
+        options.delete(:snapshot)
+        options.delete(:snapshots)
+        options.delete(:snapshot_key)
+        return if snapshots.empty?
+
+        self.activity_params_global = (self.activity_params_global || {}).merge(snapshots)
       end
 
       def include_default_actions(options)
@@ -165,7 +197,7 @@ module PublicActivity
       end
 
       def available_options
-        %i[skip_defaults only except on owner recipient params].freeze
+        %i[skip_defaults only except on owner recipient params snapshot snapshots snapshot_key].freeze
       end
 
       def assign_globals(options)

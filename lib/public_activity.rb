@@ -47,6 +47,13 @@ module PublicActivity
     @@config ||= PublicActivity::Config.instance
   end
 
+  # Batch-loads polymorphic trackable sources for a page/list of activities.
+  # See {PublicActivity::TrackablePreloader}.
+  def self.preload_trackables(activities)
+    require_relative 'public_activity/utility/trackable_preloader'
+    TrackablePreloader.preload(activities)
+  end
+
   # Method used to choose which ORM to load
   # when PublicActivity::Activity class is being autoloaded
   def self.inherit_orm(model = 'Activity')

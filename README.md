@@ -19,6 +19,7 @@ recorded activities to users - similarly to how GitHub does it.
   - [Displaying activities](#displaying-activities)
     - [Layouts](#layouts)
     - [Locals](#locals)
+    - [Historical names and snapshots](#historical-names-and-snapshots)
     - [Activity views](#activity-views)
     - [I18n](#I18n)
 - [Testing](#testing)
@@ -187,6 +188,57 @@ Sometimes, it's desirable to pass additional local variables to partials. It can
 ```
 
 *Note*: Before 1.4.0, one could pass variables directly to the options hash for `#render_activity` and access it from activity parameters. This functionality is retained in 1.4.0 and later, but the `:locals` method is **preferred**, since it prevents bugs from shadowing variables from activity parameters in the database.
+
+#### Historical names and snapshots
+
+A history page often needs the name that was approved when the activity was
+recorded, even if the source record is renamed later. Capture that value in the
+activity's `parameters` at creation time:
+
+```ruby
+class Material < ActiveRecord::Base
+  include PublicActivity::Model
+  tracked snapshots: { material_name: :name }
+end
+
+material = Material.create!(name: 'Approved name')
+material.update!(name: 'Current name')
+
+activity = material.activities.last
+activity.parameters[:material_name] # => "Approved name"
+activity.historical_name(:material_name) # => "Approved name"
+```
+
+`#historical_name` checks the persisted snapshot first. For older activities
+that do not contain the snapshot key, it falls back to the source's current
+`name`, `material_name`, `title` or `display_name` method. If the source has
+been deleted, pass a stable fallback:
+
+```ruby
+activity.historical_name(:material_name, fallback: 'Deleted material')
+```
+
+Render-time options are view-only and never write back to `activity.parameters`.
+Use `clear_display_params: true` when a partial's `p`/`params` must be built
+from the persisted snapshot and explicit `locals` only:
+
+```erb
+<%= render_activity(activity, display: :public_history, clear_display_params: true) %>
+```
+
+For a large, paginated list, preload the polymorphic sources as groups instead
+of querying each activity separately. The helper does this automatically for
+ActiveRecord collections; you can also call it explicitly after pagination:
+
+```ruby
+page = PublicActivity::Activity.order(:id).limit(50).offset((params[:page].to_i - 1) * 50)
+PublicActivity.preload_trackables(page)
+render_activities(page, display: :public_history)
+```
+
+The loader issues one query per distinct `trackable_type` for the IDs on the
+current page and caches sources on the activities. Repeated activities that
+point to the same source reuse that loaded object.
 
 #### Activity views
 

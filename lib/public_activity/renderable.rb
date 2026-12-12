@@ -4,6 +4,21 @@ module PublicActivity
   # Provides logic for rendering activities. Handles both i18n strings
   # support and smart partials rendering (different templates per activity key).
   module Renderable
+    # Options consumed by the renderer itself. They describe how an activity
+    # is rendered and must not become part of the persisted historical data.
+    RENDER_CONTROL_KEYS = %i[
+      root layout_root layout display locals
+      clear_display_params snapshot_only reset_display_params preload_trackables
+    ].freeze
+
+    # Common parameter keys used to store the name captured when an activity
+    # was recorded. Applications can also pass an explicit key list to
+    # {#historical_name}.
+    SNAPSHOT_NAME_KEYS = %i[
+      material_name approved_material_name material_title
+      subject_name snapshot_name name title display_name
+    ].freeze
+
     # Virtual attribute returning text description of the activity
     # using the activity's key to translate using i18n.
     def text(params = {})
@@ -12,7 +27,7 @@ module PublicActivity
       k.unshift('activity') if k.first != 'activity'
       k = k.join('.')
 
-      translate_params = parameters.merge(params) || {}
+      translate_params = historical_parameters.merge(render_data_params(params))
       I18n.t(k, **translate_params)
     end
 
@@ -96,25 +111,35 @@ module PublicActivity
     #     was written by <em><%= p["author"] %></em>
     #     <%= distance_of_time_in_words_to_now(a.created_at) %>
     #   </p>
-    def render(context, params = {})
-      partial_root  = params.delete(:root)         || 'public_activity'
-      partial_path  = nil
-      layout_root   = params.delete(:layout_root)  || 'layouts'
+    def render(context, options = {})
+      # Never mutate the options hash supplied by the caller or by a batch
+      # helper. A fresh hash also prevents one render's controls from becoming
+      # the defaults for a later render of the same activity object.
+      render_options = options.is_a?(Hash) ? options.dup : {}
+      clear_display_params = extract_clear_display_option!(render_options)
 
-      if params.has_key? :display
-        if params[:display].to_sym == :"i18n"
-          text = self.text(params)
+      partial_root  = render_options.delete(:root) || 'public_activity'
+      partial_path  = nil
+      layout_root   = render_options.delete(:layout_root) || 'layouts'
+
+      if render_options.has_key?(:display)
+        if render_options[:display].to_sym == :"i18n"
+          text = self.text(render_data_params(render_options, clear: clear_display_params))
           return context.render :text => text, :plain => text
         else
-          partial_path = File.join(partial_root, params[:display].to_s)
+          partial_path = File.join(partial_root, render_options[:display].to_s)
         end
       end
 
       context.render(
-        params.merge({
+        render_options.merge({
           :partial => prepare_partial(partial_root, partial_path),
-          :layout  => prepare_layout(layout_root, params.delete(:layout)),
-          :locals  => prepare_locals(params)
+          :layout  => prepare_layout(layout_root, render_options.delete(:layout)),
+          :locals  => prepare_locals(
+            render_options,
+            render_options.delete(:locals),
+            clear_display_params: clear_display_params
+          )
         })
       )
     end
@@ -123,11 +148,14 @@ module PublicActivity
       path || self.template_path(self.key, root)
     end
 
-    def prepare_locals(params)
-      locals = params.delete(:locals) || Hash.new
+    def prepare_locals(params, explicit_locals = nil, clear_display_params: false)
+      locals = explicit_locals || params.delete(:locals) || Hash.new
 
       controller  = PublicActivity.get_controller
-      prepared_params = prepare_parameters(params)
+      prepared_params = prepare_parameters(
+        params,
+        clear_display_params: clear_display_params
+      )
       locals.merge(
         {
           :a              => self,
@@ -150,12 +178,108 @@ module PublicActivity
       layout
     end
 
-    def prepare_parameters(params)
-      if self.parameters
-        @prepared_params ||= self.parameters.with_indifferent_access.merge(params)
-      else
-        @prepared_params ||= params
+    # Builds the view parameter hash for one render. The stored activity
+    # parameters are always the historical base; render-time options are only
+    # a view projection and are never written back to the activity.
+    def prepare_parameters(params, clear_display_params: false)
+      overrides = clear_display_params ? {} : render_data_params(params)
+      historical_parameters.merge(overrides)
+    end
+
+    # Persisted activity parameters as an indifferent hash.
+    def historical_parameters
+      raw_parameters = parameters
+      raw_parameters.is_a?(Hash) ? raw_parameters.with_indifferent_access : {}.with_indifferent_access
+    end
+
+    # Reads a value from the immutable activity snapshot. Symbol and string
+    # keys are both accepted.
+    def snapshot_value(*keys)
+      snapshot = historical_parameters
+      normalize_snapshot_keys(keys).each do |key|
+        value = snapshot[key]
+        return value if present_snapshot_value?(value)
       end
+      nil
+    end
+
+    # Resolves the name that should represent this historical activity.
+    #
+    # The approved name is read from the activity's own snapshot first.
+    # Legacy activities created before the snapshot was recorded fall back to
+    # the current source attribute when the source still exists. If the source
+    # has been removed, +fallback+ is returned (nil by default).
+    def historical_name(*keys, fallback: nil)
+      key_list = keys.flatten.compact
+      key_list = SNAPSHOT_NAME_KEYS if key_list.empty?
+
+      snapshot_name = snapshot_value(*key_list)
+      return snapshot_name if present_snapshot_value?(snapshot_name)
+
+      source = historical_trackable
+      if source
+        %i[material_name approved_material_name name title display_name].each do |attribute|
+          next unless source.respond_to?(attribute)
+
+          current_value = source.public_send(attribute)
+          return current_value if present_snapshot_value?(current_value)
+        end
+      end
+
+      fallback
+    end
+    alias_method :snapshot_name, :historical_name
+
+    # Returns the batch-preloaded source when available, otherwise the normal
+    # polymorphic association. A missing source is represented by nil rather
+    # than raising while rendering history.
+    def historical_trackable
+      if instance_variable_defined?(:@public_activity_preloaded_trackable)
+        return @public_activity_preloaded_trackable
+      end
+
+      trackable
+    rescue StandardError
+      nil
+    end
+
+    # Whether neither a snapshot name nor a currently available source can
+    # provide a display name.
+    def trackable_missing?
+      historical_trackable.nil?
+    end
+
+    private
+
+    def extract_clear_display_option!(options)
+      clear = options.delete(:clear_display_params) ||
+              options.delete(:snapshot_only) ||
+              options.delete(:reset_display_params)
+      !!clear
+    end
+
+    # Removes renderer control keys before treating remaining options as
+    # template data. A duplicated hash is used so the caller's options are
+    # unaffected.
+    def render_data_params(params, clear: false)
+      return {} if clear || !params.is_a?(Hash)
+
+      data = params.dup
+      RENDER_CONTROL_KEYS.each { |key| data.delete(key) }
+      data
+    end
+
+    def normalize_snapshot_keys(keys)
+      keys.flatten.compact.map do |key|
+        key.respond_to?(:to_sym) ? key.to_sym : key
+      end.uniq
+    end
+
+    def present_snapshot_value?(value)
+      return false if value.nil?
+      return true unless value.respond_to?(:blank?)
+
+      !value.blank?
     end
 
     protected

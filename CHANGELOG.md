@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+- **Added** historical snapshot resolution: `PublicActivity::Activity#historical_name`
+  (also aliased as `#snapshot_name`) reads the name stored in the activity's
+  `parameters` first, falls back to the current trackable attribute for legacy
+  records without a snapshot, and supports an explicit fallback when the source
+  no longer exists.
+- **Added** `PublicActivity::TrackablePreloader` /
+  `PublicActivity.preload_trackables` for grouped, paginated batch loading of
+  polymorphic trackable sources. `render_activity`/`render_activities` now use
+  this cache for real ActiveRecord activity collections, avoiding one source
+  query per activity and repeated lookups of the same source.
+- **Fixed** render parameter projection reuse: each `Activity#render` call now
+  builds a fresh view parameter hash and duplicates its options, so a render
+  option or page parameter from one rendering cannot become the cached
+  projection for a later render. Render controls are no longer merged into the
+  historical `p`/`params` projection as activity data.
+- **Added** `clear_display_params` (with `snapshot_only` and
+  `reset_display_params` aliases) to render a template's `p`/`params` from the
+  persisted activity snapshot only.
+- **Added** declarative `tracked snapshot: :name` and
+  `tracked snapshots: { material_name: :name }` options for capturing source
+  names in activity parameters at recording time.
+
 ## 3.0.2
 
 - **Fixed** Refactor prepare_parameters method to handle nil parameters (s. #387, thanks [Himalaya Pal](https://github.com/palhimalaya))
