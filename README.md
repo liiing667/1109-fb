@@ -1592,6 +1592,8 @@ end
 
 The value passed to `as` will be the key when calling `declared(params)`.
 
+Two params can end up sharing that key, one of them renamed onto the other's with `as:` — a param inherited from a parent namespace, say, and one an endpoint renames onto it. `declared(params)` files the value the request sent under the key, whichever order the params are declared in, and a request that carries both with different values is answered `400`: the two are aliases of one source, so there is no telling which one the application should see.
+
 ### Built-in Validators
 
 #### `allow_blank`

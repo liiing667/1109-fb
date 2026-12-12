@@ -12,6 +12,15 @@ module Grape
   # spelled out to look its type up, that type matched against the ones that
   # have an empty value. They are worked out here once, when the endpoint
   # compiles, as Validations::UndeclaredParams is.
+  #
+  # Two of an endpoint's params can file their value under the same key:
+  # one of them renamed with +as:+ onto the other's. Such params are
+  # aliases of one another, and a request that carries both with different
+  # values asks for two answers to one question -- there is no telling
+  # which source the application should see, so the endpoint answers 400
+  # rather than guess. The groups of aliased params are worked out here
+  # once as well, so that a request costs nothing on an endpoint whose
+  # params never collide.
   class DeclaredParams
     extend Grape::Util::FreezeOnNew
 
@@ -30,7 +39,7 @@ module Grape
     # +all+ are the params of the endpoint and of its namespaces, +own+ the
     # ones of the endpoint's own +params+ block, which is what
     # +include_parent_namespaces: false+ keeps.
-    attr_reader :all, :own, :contract_key_maps
+    attr_reader :all, :own, :contract_key_maps, :collisions
 
     # @param declared_params [Array<Validations::ParamsScope::Attr>] the
     #   endpoint's declared params, its namespaces' included
@@ -45,7 +54,37 @@ module Grape
       compiler = Compiler.new(route_params:, renamed_params:)
       @all = compiler.call(declared_params)
       @own = own_declared_params ? compiler.call(own_declared_params) : EMPTY_ARRAY
+      @collisions = collisions_in(@all)
       @contract_key_maps = contract_key_maps
+    end
+
+    # The groups of aliased params whose passed values disagree, as one Array
+    # of their names per group; nil when every group agrees or was sent no
+    # more than one value. A param whose +given+ is not met by the request
+    # takes no part, as it does in +declared+ with +evaluate_given+.
+    #
+    # Read before the validators run, so that only what the request sent
+    # counts: a +default+ would fill the missing side of a group in
+    # afterwards, and a coercion failure is reported on its own.
+    def conflicts_in(passed_params)
+      return if @collisions.empty?
+
+      conflicts = nil
+      @collisions.each do |group|
+        present = active_group(group, passed_params)
+        next if present.size < 2
+
+        values = present.map { |param| passed_params[param.name] }
+        (conflicts ||= []) << present.map(&:name) if values.uniq.size > 1
+      end
+      conflicts
+    end
+
+    # The names of collision-group params the request sent before validators
+    # and defaults ran. The handler uses this to tell a client value from a
+    # default a validator later wrote into the same params Hash.
+    def explicit_alias_names(passed_params)
+      @collisions.flat_map { |group| active_group(group, passed_params).map(&:name) }.freeze
     end
 
     # Works out the Params of ParamsScope::Attrs from what the route documents
@@ -132,5 +171,31 @@ module Grape
       end
     end
     private_constant :Compiler
+
+    private
+
+    def active_group(group, passed_params)
+      group.select do |param|
+        passed_params.key?(param.name) && param.scope.attr_meets_dependency?(passed_params)
+      end
+    end
+
+    # The groups of params that file their value under the same key, keeping
+    # only the groups whose params are read by different names: two
+    # declarations of one name read the same value and cannot disagree. A
+    # group keyed by nil is an +as:+ read from +configuration+ before the API
+    # was mounted with one, not an alias of anything. Sorted by name, so the
+    # error a conflict is reported with reads the same however the params
+    # were ordered.
+    def collisions_in(params)
+      params.group_by(&:key).each_with_object([]) do |(key, group), collisions|
+        next if key.nil?
+
+        names = group.map(&:name)
+        next if names.uniq.size < 2
+
+        collisions << group.sort_by { |param| param.name.to_s }.freeze
+      end.freeze
+    end
   end
 end

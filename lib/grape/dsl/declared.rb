@@ -24,8 +24,24 @@ module Grape
         raise MethodNotYetAvailable unless before_filter_passed
 
         declared_params = compiled_declared_params
-        handler = DeclaredParamsHandler.new(include_missing:, evaluate_given:, stringify:, contract_key_map: declared_params.contract_key_maps)
+        handler = DeclaredParamsHandler.new(
+          include_missing:,
+          evaluate_given:,
+          stringify:,
+          contract_key_map: declared_params.contract_key_maps,
+          explicit_keys: explicit_alias_keys(passed_params)
+        )
         handler.call(passed_params, include_parent_namespaces ? declared_params.all : declared_params.own)
+      end
+
+      # The conflict check records which aliased names were present before
+      # defaults and coercion mutated +params+. Only the request's own params
+      # use that record; a caller filtering another Hash keeps key-based
+      # presence.
+      def explicit_alias_keys(passed_params)
+        return unless request && passed_params.equal?(request.params)
+
+        @explicit_alias_param_names
       end
     end
   end

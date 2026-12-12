@@ -3,6 +3,10 @@ Upgrading Grape
 
 ### Upgrading to >= 4.2.0
 
+#### Params aliased to the same `declared` key must not disagree
+
+A param renamed with `as:` onto another param's key shares that key in `declared(params)`. Which of the two filed the key used to depend on their declaration order, and one the request left out could overwrite the value the other carried. `declared` now files the value the request sent, whichever order the params are declared in, and a request that carries both with different values is answered `400` (`receipt_source, source are in conflict`) before the endpoint runs ([#3116](https://github.com/ruby-grape/grape/pull/3116)).
+
 #### Middleware, authentication, callbacks and `rescue_from` reach every route of their scope
 
 A `use` (or `insert`, `insert_before`, `insert_after`), an `http_basic` or other `auth`, a callback such as `before`, or a `rescue_from` used to skip the routes declared above it in the same scope. It still reached the namespaces and mounted APIs declared above it, so an `http_basic` below a route left only that route open ([#1331](https://github.com/ruby-grape/grape/issues/1331)). Since [#3105](https://github.com/ruby-grape/grape/pull/3105) it reaches every route of its scope, wherever it is declared, as `helpers` do since [#3061](https://github.com/ruby-grape/grape/pull/3061). For routes of the same scope, this reverses the 4.0.0 entry below on registrations no longer reaching routes defined above them.

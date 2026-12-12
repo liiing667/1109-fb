@@ -2,11 +2,12 @@
 
 module Grape
   class DeclaredParamsHandler
-    def initialize(include_missing: true, evaluate_given: false, stringify: false, contract_key_map: [])
+    def initialize(include_missing: true, evaluate_given: false, stringify: false, contract_key_map: [], explicit_keys: nil)
       @include_missing = include_missing
       @evaluate_given = evaluate_given
       @stringify = stringify
       @contract_key_map = contract_key_map
+      @explicit_keys = explicit_keys
     end
 
     # @param passed_params [Hash, Array] the params to filter
@@ -43,8 +44,21 @@ module Grape
         name = declared_param.name
         next unless @include_missing || passed_params.key?(name)
 
-        memo[@stringify ? declared_param.string_key : declared_param.key] = declared_value(passed_params[name], declared_param, passed_params)
+        key = @stringify ? declared_param.string_key : declared_param.key
+        # Two params can share a key, one of them renamed onto the other's
+        # with +as:+. One the request left out must not overwrite the key a
+        # sibling already filled: the value the request sent is the one the
+        # application sees, whichever order the params were declared in.
+        next if memo.key?(key) && !request_sent?(name, passed_params)
+
+        memo[key] = declared_value(passed_params[name], declared_param, passed_params)
       end
+    end
+
+    def request_sent?(name, passed_params)
+      return @explicit_keys.include?(name) if @explicit_keys
+
+      passed_params.key?(name)
     end
 
     # What a declared param is filed as: its value, or the empty value its

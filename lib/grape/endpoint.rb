@@ -222,12 +222,33 @@ module Grape
     # Undeclared params are looked for once the validators have run, so that a
     # +JSON+ param sent as a String is looked into as the Hash it is coerced to.
     def run_validators(request:)
+      conflicts = aliased_param_conflicts(request)
       validators = @state.inheritable_setting.route_validations
       validation_exceptions = validation_exceptions_from(validators, request) unless validators.empty?
       undeclared = @state.undeclared_params&.errors(request, validation_exceptions)
       validation_exceptions = [*validation_exceptions, *undeclared] if undeclared
+      validation_exceptions = [*conflicts, *validation_exceptions] if conflicts
 
       raise Grape::Exceptions::ValidationErrors.new(exceptions: validation_exceptions, headers: header) if validation_exceptions
+    end
+
+    # Params aliased to the same +declared+ key -- one of them renamed onto
+    # the other's with +as:+ -- must carry one value between them. Asked
+    # before the validators run, so that only what the request sent counts:
+    # a +default+ would fill the missing side of a group in afterwards. Named
+    # so that no helper is likely to take its place (see
+    # #compiled_declared_params).
+    def aliased_param_conflicts(request)
+      declared_params = @state.declared_params
+      # An endpoint whose params never alias has nothing to ask of the
+      # request -- and a request whose params are never read is never built.
+      return if declared_params.nil? || declared_params.collisions.empty?
+
+      params = request.params
+      @explicit_alias_param_names = declared_params.explicit_alias_names(params)
+      declared_params.conflicts_in(params)&.map do |names|
+        Grape::Exceptions::Validation.new(params: names, message: :conflict)
+      end
     end
 
     # An endpoint with filters still has none in most of its five phases, so
