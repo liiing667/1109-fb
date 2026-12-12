@@ -42,6 +42,7 @@ The gem provides the following high-level features:
   * [Duplicate Key Ignore](#duplicate-key-ignore)
   * [Duplicate Key Update](#duplicate-key-update)
 * [Return Info](#return-info)
+* [Continue On Error](#continue-on-error)
 * [Counter Cache](#counter-cache)
 * [ActiveRecord Timestamps](#activerecord-timestamps)
 * [Callbacks](#callbacks)
@@ -303,6 +304,7 @@ Key                       | Options               | Default            | Descrip
 :batch_size               | `Integer`             | total # of records | Max number of records to insert per INSERT statement. See [Batching](#batching).
 :raise_error              | `true`/`false`        | `false`            | Raises an exception at the first invalid record. This means there will not be a result object returned. The `import!` method is a shortcut for this.
 :all_or_none              | `true`/`false`        | `false`            | Will not import any records if there is a record with validation errors.
+:continue_on_error        | `true`/`false`        | `false`            | Keeps importing when the database rejects a row (such as a unique constraint violation that validations didn't catch) instead of raising. The rejected rows are returned in `failed_instances`, the accepted rows are committed, and the remaining batches are still imported. See [Continue On Error](#continue-on-error).
 
 #### Duplicate Key Ignore
 
@@ -466,6 +468,20 @@ demo.results
 => ["First Article", "Second Article"] # for Postgres and MariaDB 10.5+
 => [] # for other DBs
 ```
+
+### Continue On Error
+
+By default `import` raises the database's error when an INSERT is rejected (for example a unique constraint violation that validations didn't catch), and batches that were already imported stay committed — so the import can be partially complete even though it looked like a failure. With `continue_on_error: true` the import keeps going instead: the rows the database rejects are returned in the result's `failed_instances`, the rows it accepts are committed, and the remaining batches are still imported. Only the statements that fail are retried (in halves, down to the conflicting rows), so a sparse conflict in a large import doesn't turn the whole import into row-by-row inserts, and no transaction is held open across batches while this happens.
+
+```ruby
+# "Book" is already taken by a unique index
+result = Book.import [Book.new(title: "Book"), Book.new(title: "New Book")], continue_on_error: true
+
+result.failed_instances # => [#<Book title: "Book">] — the rejected row, not committed
+Book.pluck(:title)      # => ["Book", "New Book"] — the conflicting row kept its original values, the rest was committed
+```
+
+Retrying the same import afterwards reports the rows committed earlier as this run's conflicts in `failed_instances`, and commits nothing twice. When `track_validation_failures` is set, each failed instance is reported as `[:index_in_dataset, :object]` like validation failures are.
 
 ### Counter Cache
 

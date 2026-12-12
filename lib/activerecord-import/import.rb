@@ -352,6 +352,12 @@ class ActiveRecord::Base
     #   newly imported objects. PostgreSQL and MariaDB 10.5+ only.
     # * +batch_size+ - an integer value to specify the max number of records to
     #   include per insert. Defaults to the total number of records to import.
+    # * +continue_on_error+ - true|false, tells import to keep importing when the
+    #   database rejects an insert (such as a unique constraint violation that
+    #   validations didn't catch) instead of raising. The rows the database
+    #   rejects are returned in the result's failed_instances, the rows it
+    #   accepts are committed, and the remaining batches are still imported.
+    #   Defaults to false, which raises the database error.
     #
     # == Examples
     #  class BlogPost < ActiveRecord::Base ; end
@@ -527,7 +533,9 @@ class ActiveRecord::Base
     #
     # = Returns
     # This returns an object which responds to +failed_instances+ and +num_inserts+.
-    # * failed_instances - an array of objects that fails validation and were not committed to the database. An empty array if no validation is performed.
+    # * failed_instances - an array of objects that fails validation and were not committed to the database.
+    #   An empty array if no validation is performed. With the :continue_on_error option it also contains the
+    #   instances the database rejected.
     # * num_inserts - the number of insert statements it took to import the data
     # * ids - the primary keys of the imported ids if the adapter supports it, otherwise an empty array.
     # * results - import results if the adapter supports it, otherwise an empty array.
@@ -581,6 +589,12 @@ class ActiveRecord::Base
           array_of_attributes = attributes_from_models(conn, models, column_names, validator, options)
         else
           column_names, array_of_attributes = column_names_and_attributes_for_import(args)
+        end
+
+        # Track where each row to insert came from, so a row the database rejects
+        # can be reported against its source with the :continue_on_error option.
+        if options[:continue_on_error]
+          options[:source_instances] = source_instances_for_import(models, array_of_attributes, is_validating)
         end
 
         # Rows without a value for these columns get the database's default rather than NULL
@@ -656,7 +670,7 @@ class ActiveRecord::Base
       else
         import_without_validations_or_callbacks( conn, column_names, array_of_attributes, options )
       end
-      ActiveRecord::Import::Result.new(failed_instances, result.num_inserts, result.ids, result.results, result.affected_rows)
+      ActiveRecord::Import::Result.new(failed_instances + result.failed_instances, result.num_inserts, result.ids, result.results, result.affected_rows)
     end
 
     # Imports the passed in +column_names+ and +array_of_attributes+
@@ -704,6 +718,7 @@ class ActiveRecord::Base
       ids = []
       results = []
       affected_rows = 0
+      failed_rows = []
 
       if supports_import?(conn)
         # generate the sql
@@ -717,20 +732,26 @@ class ActiveRecord::Base
         current_batch = 0
         batches = (import_size / batch_size.to_f).ceil
 
+        row_offset = 0
         values_sql.each_slice(batch_size) do |batch_values|
           batch_started_at = Time.now.to_i
 
           # perform the inserts
-          result = conn.insert_many( [insert_sql, post_sql_statements].flatten,
-            batch_values,
-            options,
-            "#{model_name} Create Many" )
+          result = if options[:continue_on_error]
+            insert_batch_recovering_from_errors(conn, insert_sql, post_sql_statements, batch_values, options, failed_rows, row_offset)
+          else
+            conn.insert_many( [insert_sql, post_sql_statements].flatten,
+              batch_values,
+              options,
+              "#{model_name} Create Many" )
+          end
 
           number_inserted += result.num_inserts
           ids.concat(result.ids)
           results.concat(result.results)
           affected_rows = result.affected_rows.nil? ? nil : (affected_rows || 0) + result.affected_rows
           current_batch += 1
+          row_offset += batch_values.size
 
           progress_proc.call(import_size, batches, current_batch, Time.now.to_i - batch_started_at) if run_proc
         end
@@ -739,17 +760,109 @@ class ActiveRecord::Base
           "records are being inserted one at a time. If the adapter is supported under another name, require its " \
           "activerecord-import adapter, e.g. activerecord-import/active_record/adapters/postgresql_adapter."
 
-        transaction(requires_new: true) do
-          values_sql.each do |values|
-            ids << conn.insert("#{insert_sql}#{values}#{comment_sql}", "#{model_name} Create Many")
-            number_inserted += 1
+        if options[:continue_on_error]
+          values_sql.each_with_index do |values, index|
+            begin
+              ids << insert_one_recovering_from_errors(conn, "#{insert_sql}#{values}#{comment_sql}")
+              number_inserted += 1
+            rescue ActiveRecord::StatementInvalid => error
+              failed_rows << [index, error]
+            end
+          end
+        else
+          transaction(requires_new: true) do
+            values_sql.each do |values|
+              ids << conn.insert("#{insert_sql}#{values}#{comment_sql}", "#{model_name} Create Many")
+              number_inserted += 1
+            end
           end
         end
       end
-      ActiveRecord::Import::Result.new([], number_inserted, ids, results, affected_rows)
+      failed_instances = failed_instances_from_rows(failed_rows, column_names, array_of_attributes, options)
+      ActiveRecord::Import::Result.new(failed_instances, number_inserted, ids, results, affected_rows)
     end
 
     private
+
+    # Inserts +values+ in a single INSERT statement, as #insert_many does. When the
+    # statement fails with a database error, the rows are retried in halves, so the
+    # rows the database accepts are still committed and only the rejected rows end
+    # up in +failed_rows+ as [index, error] pairs, indexed relative to the whole
+    # import. Returns a Result for the committed rows. Used by the
+    # :continue_on_error option.
+    def insert_batch_recovering_from_errors(conn, insert_sql, post_sql_statements, values, options, failed_rows, row_offset)
+      insert_one_batch(conn, insert_sql, post_sql_statements, values, options)
+    rescue ActiveRecord::StatementInvalid => error
+      if values.size <= 1
+        failed_rows << [row_offset, error]
+        return ActiveRecord::Import::Result.new([], 0, [], [], 0)
+      end
+
+      half = values.size / 2
+      left = insert_batch_recovering_from_errors(conn, insert_sql, post_sql_statements, values[0...half], options, failed_rows, row_offset)
+      right = insert_batch_recovering_from_errors(conn, insert_sql, post_sql_statements, values[half..-1], options, failed_rows, row_offset + half)
+
+      affected_rows = left.affected_rows + right.affected_rows if left.affected_rows && right.affected_rows
+      ActiveRecord::Import::Result.new([], left.num_inserts + right.num_inserts, left.ids + right.ids, left.results + right.results, affected_rows)
+    end
+
+    # Runs a single INSERT statement for +values+, wrapping it in a savepoint when
+    # a transaction is already open, so a statement the database rejects doesn't
+    # abort the surrounding transaction and the import can continue with the rows
+    # that follow.
+    def insert_one_batch(conn, insert_sql, post_sql_statements, values, options)
+      sql = [insert_sql, *post_sql_statements]
+      if conn.transaction_open?
+        conn.transaction(requires_new: true) { conn.insert_many(sql, values, options, "#{model_name} Create Many") }
+      else
+        conn.insert_many(sql, values, options, "#{model_name} Create Many")
+      end
+    end
+
+    # Runs a single row INSERT, wrapping it in a savepoint when a transaction is
+    # already open. See #insert_one_batch.
+    def insert_one_recovering_from_errors(conn, sql)
+      if conn.transaction_open?
+        conn.transaction(requires_new: true) { conn.insert(sql, "#{model_name} Create Many") }
+      else
+        conn.insert(sql, "#{model_name} Create Many")
+      end
+    end
+
+    # Builds the failed_instances for a Result from the [index, error] pairs
+    # collected while importing with :continue_on_error. Each entry is the model
+    # that was imported, or a new model initialized with the row's values when the
+    # import wasn't given models, so every row the database rejected can be found
+    # in the Result and checked against what was actually committed.
+    def failed_instances_from_rows(failed_rows, column_names, array_of_attributes, options)
+      return [] if failed_rows.empty?
+
+      source_instances = options[:source_instances]
+      failed_rows.map do |row_index, _error|
+        source = source_instances[row_index] if source_instances
+        dataset_index, instance = source.is_a?(Array) ? source : [source, nil]
+        instance ||= instance_from_import_row(column_names, array_of_attributes[row_index])
+        options[:track_validation_failures] ? [dataset_index || row_index, instance] : instance
+      end
+    end
+
+    # Builds a model from a row of +array_of_attributes+, to report it as a failed
+    # instance when the import wasn't given models.
+    def instance_from_import_row(column_names, attributes)
+      new do |model|
+        column_names.each_with_index do |name, index|
+          if write_id_column_directly?(name)
+            model._write_attribute("id", attributes[index])
+          else
+            model[name] = attributes[index]
+          end
+        end
+      end
+    rescue StandardError
+      # report the row itself when a model can't be built from it, such as when a
+      # callback on the model raises, so the failure is still reported
+      column_names.zip(attributes).to_h
+    end
 
     # Takes the options Hash, if any, off the end of +args+ and returns the options
     # for the import, with their defaults, along with the arguments to import.
@@ -930,11 +1043,35 @@ class ActiveRecord::Base
       end
     end
 
+    # Returns an entry for each row of +array_of_attributes+ identifying where it
+    # came from, so a row the database rejects can be reported with the
+    # :continue_on_error option. For an import of models, each entry is the model's
+    # index in +models+ and the model itself. For an import of columns and values,
+    # each entry is the row's index in the given values, which
+    # validate_attributes_for_import keeps aligned as it drops rows.
+    def source_instances_for_import(models, array_of_attributes, is_validating)
+      if models
+        source_instances = []
+        models.each_with_index do |model, index|
+          next if is_validating && model.errors.any?
+
+          source_instances << [index, model]
+        end
+        source_instances
+      else
+        (0...array_of_attributes.size).to_a
+      end
+    end
+
     # Validates each row of +array_of_attributes+ as a new model, adding the models that
     # fail to +failed_instances+ and removing their rows from +array_of_attributes+.
     def validate_attributes_for_import(failed_instances, column_names, array_of_attributes, validator, options)
       # create instances for each of our column/value sets
       arr = validations_array_for_column_names_and_attributes( column_names, array_of_attributes )
+
+      # rows rejected here are also dropped from the source instances tracked for
+      # :continue_on_error, so the remaining rows stay aligned with their origin
+      source_instances = options[:source_instances]
 
       # keep track of the instance and the position it is currently at. if this fails
       # validation we'll use the index to remove it from the array_of_attributes
@@ -954,11 +1091,13 @@ class ActiveRecord::Base
         raise(ActiveRecord::RecordInvalid, model) if options[:raise_error]
 
         array_of_attributes[i] = nil
+        source_instances[i] = nil if source_instances
         failure = model.dup
         failure.errors.send(:initialize_dup, model.errors)
         failed_instances << (options[:track_validation_failures] ? [i, failure] : failure )
       end
       array_of_attributes.compact!
+      source_instances.compact! if source_instances
     end
 
     # Imports the new and changed associations of the +models+ that were imported, with the

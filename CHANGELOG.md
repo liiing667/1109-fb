@@ -1,3 +1,13 @@
+## Unreleased
+
+### New Features
+
+* Add the `continue_on_error` import option. When the database rejects an insert (such as a
+  unique constraint violation that validations didn't catch), the import keeps going instead of
+  raising: the rejected rows are returned in the result's `failed_instances`, the accepted rows
+  are committed, and the remaining batches are still imported. Retrying the import reports the
+  previously committed rows as that run's conflicts.
+
 ## Changes in 3.0.1
 
 ### Fixes
