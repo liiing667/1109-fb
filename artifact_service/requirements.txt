@@ -1,0 +1,8 @@
+# Runtime (all permissive, widely available packages)
+starlette>=1.0
+uvicorn>=0.30
+httpx>=0.27
+anyio>=4
+
+# Tests
+pytest>=8
