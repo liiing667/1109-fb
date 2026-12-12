@@ -250,6 +250,19 @@ RSpec.describe Flipper::DSL do
       subject.disable_actor(:stats, actor)
       expect(subject[:stats].actors_value).to be_empty
     end
+
+    it 'keeps consent found through previous identifiers and withdraws all of them' do
+      visitor_with_card = Flipper::Actor.new('card-7')
+      visitor_registered = Flipper::Actor.new('visitor-42', previous_flipper_ids: ['card-7'])
+
+      subject.enable_actor(:guided_tour, visitor_with_card)
+      expect(subject.enabled?(:guided_tour, visitor_registered)).to be(true)
+      expect(subject.enabled?(:guided_tour, Flipper::Actor.new('visitor-42'))).to be(false)
+
+      subject.disable_actor(:guided_tour, visitor_registered)
+      expect(subject.enabled?(:guided_tour, visitor_registered)).to be(false)
+      expect(subject[:guided_tour].actors_value).to be_empty
+    end
   end
 
   describe '#enable_group/disable_group' do

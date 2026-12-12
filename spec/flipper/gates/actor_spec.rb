@@ -35,5 +35,27 @@ RSpec.describe Flipper::Gates::Actor do
       actor = Flipper::Types::Actor.new(Flipper::Actor.new('User;1'))
       expect(subject.open?(context(Set['User;2'], actor))).to be(false)
     end
+
+    context 'when an actor is known by previous identifiers' do
+      it 'returns true when a previous identifier is enabled' do
+        actor = Flipper::Types::Actor.new(Flipper::Actor.new('User;1', previous_flipper_ids: ['card-1']))
+        expect(subject.open?(context(Set['card-1'], actor))).to be(true)
+      end
+
+      it 'returns true when the current identifier is enabled' do
+        actor = Flipper::Types::Actor.new(Flipper::Actor.new('User;1', previous_flipper_ids: ['card-1']))
+        expect(subject.open?(context(Set['User;1'], actor))).to be(true)
+      end
+
+      it 'returns false when none of the identifiers are enabled' do
+        actor = Flipper::Types::Actor.new(Flipper::Actor.new('User;1', previous_flipper_ids: ['card-1']))
+        expect(subject.open?(context(Set['User;2'], actor))).to be(false)
+      end
+
+      it 'returns true for a different actor presenting the same identifier' do
+        other = Flipper::Types::Actor.new(Flipper::Actor.new('card-1'))
+        expect(subject.open?(context(Set['card-1'], other))).to be(true)
+      end
+    end
   end
 end

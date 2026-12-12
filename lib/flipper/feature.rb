@@ -124,6 +124,10 @@ module Flipper
 
     # Public: Check if a feature is enabled for zero or more actors.
     #
+    # An actor known by several identifiers (see
+    # Flipper::Actor#previous_flipper_ids) qualifies when consent was
+    # recorded under any of them.
+    #
     # Returns true if enabled, false if not.
     def enabled?(*actors)
       actors = wrap_actors(actors)
@@ -180,6 +184,9 @@ module Flipper
     #
     # actor - a Flipper::Types::Actor instance or an object that responds
     #         to flipper_id.
+    #
+    # Only the actor's current identifier is recorded, even when the actor
+    # is known by previous identifiers.
     #
     # Returns result of enable.
     def enable_actor(actor)
@@ -255,9 +262,19 @@ module Flipper
     # actor - a Flipper::Types::Actor instance or an object that responds
     #         to flipper_id.
     #
+    # When the actor is known by several identifiers (see
+    # Flipper::Actor#previous_flipper_ids), every one of them is removed
+    # from this feature only, so a withdrawal covers whichever identifier
+    # the consent was recorded under without touching other features.
+    #
     # Returns result of disable.
     def disable_actor(actor)
-      disable Types::Actor.wrap(actor)
+      wrapped = Types::Actor.wrap(actor)
+      values = wrapped.values
+      return disable(wrapped) if values.size <= 1
+
+      results = values.map { |value| disable(Flipper::Actor.new(value)) }
+      results.all?
     end
 
     # Public: Disables a feature for a group.

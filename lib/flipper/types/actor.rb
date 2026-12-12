@@ -19,6 +19,20 @@ module Flipper
         @value = actor.flipper_id.to_s
       end
 
+      # Public: All the identifier values this actor is known by, current
+      # identifier first. Actors whose identifier never changes have just
+      # one value, which keeps the historical single-identifier behavior.
+      #
+      # The actors gate matches consent recorded under any of these
+      # values, and Feature#disable_actor withdraws every one of them
+      # from a single feature.
+      def values
+        @values ||= begin
+          previous = @actor.respond_to?(:previous_flipper_ids) ? @actor.previous_flipper_ids : []
+          ([value] + Array(previous).compact.map(&:to_s)).uniq
+        end
+      end
+
       def respond_to?(*args)
         super || @actor.respond_to?(*args)
       end

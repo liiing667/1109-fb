@@ -98,6 +98,9 @@ module Flipper
     # actor - a Flipper::Types::Actor instance or an object that responds
     #         to flipper_id.
     #
+    # Only the actor's current identifier is recorded, even when the actor
+    # is known by previous identifiers (see Flipper::Actor#previous_flipper_ids).
+    #
     # Returns result of Feature#enable.
     def enable_actor(name, actor)
       feature(name).enable_actor(actor)
@@ -169,6 +172,9 @@ module Flipper
     # name - The String or Symbol name of the feature.
     # actor - a Flipper::Types::Actor instance or an object that responds
     #         to flipper_id.
+    #
+    # When the actor is known by previous identifiers, every one of them is
+    # removed from this feature only.
     #
     # Returns result of disable.
     def disable_actor(name, actor)

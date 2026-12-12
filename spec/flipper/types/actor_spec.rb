@@ -109,6 +109,36 @@ RSpec.describe Flipper::Types::Actor do
     expect(actor_type_instance.actor).to be(actor)
   end
 
+  describe '#values' do
+    it 'is only the current identifier when the actor has no history' do
+      actor = actor_class.new('2')
+      expect(described_class.new(actor).values).to eq(['2'])
+    end
+
+    it 'is the current identifier followed by the previous ones' do
+      actor = Flipper::Actor.new('User;2', previous_flipper_ids: ['card-1', 'card-9'])
+      expect(described_class.new(actor).values).to eq(['User;2', 'card-1', 'card-9'])
+    end
+
+    it 'drops duplicates and coerces previous identifiers to strings' do
+      actor = Flipper::Actor.new('User;2', previous_flipper_ids: [:'card-1', 'User;2'])
+      expect(described_class.new(actor).values).to eq(['User;2', 'card-1'])
+    end
+
+    it 'uses previous_flipper_ids from any actor object that provides them' do
+      actor_class = Class.new do
+        def flipper_id
+          'User;3'
+        end
+
+        def previous_flipper_ids
+          ['card-3']
+        end
+      end
+      expect(described_class.new(actor_class.new).values).to eq(['User;3', 'card-3'])
+    end
+  end
+
   describe '#respond_to?' do
     it 'returns true if responds to method' do
       actor = actor_class.new('1')

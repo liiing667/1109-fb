@@ -29,7 +29,12 @@ module Flipper
         return false if enabled_actors.empty?
 
         context.actors.any? do |actor|
-          enabled_actors.include?(actor.value)
+          # An actor can be known by several identifiers over time (card
+          # or number changes). Consent recorded under any of them counts
+          # for the same actor, while the stored records keep whichever
+          # identifier was presented at the time.
+          values = actor.respond_to?(:values) ? actor.values : [actor.value]
+          values.any? { |value| enabled_actors.include?(value) }
         end
       end
 

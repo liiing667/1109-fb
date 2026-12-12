@@ -102,6 +102,126 @@ RSpec.describe Flipper::Feature do
         expect(subject.enabled?(actor)).to be(false)
       end
     end
+
+    context "for an actor whose identifier changed" do
+      let(:visitor_with_card) { Flipper::Actor.new("card-7") }
+      let(:visitor_registered) { Flipper::Actor.new("visitor-42", previous_flipper_ids: ["card-7"]) }
+
+      it 'returns true for consent recorded under a previous identifier' do
+        subject.enable_actor visitor_with_card
+        expect(subject.enabled?(visitor_registered)).to be(true)
+      end
+
+      it 'returns true for consent recorded under the current identifier' do
+        subject.enable_actor visitor_registered
+        expect(subject.enabled?(visitor_registered)).to be(true)
+      end
+
+      it 'returns false for a plain identifier switch without history' do
+        subject.enable_actor visitor_with_card
+        expect(subject.enabled?(Flipper::Actor.new("visitor-42"))).to be(false)
+      end
+
+      it 'returns true for a different actor presenting the same identifier' do
+        subject.enable_actor visitor_with_card
+        expect(subject.enabled?(Flipper::Actor.new("card-7"))).to be(true)
+      end
+
+      it 'follows consent across more than one identifier change' do
+        subject.enable_actor visitor_with_card
+        subject.enable_actor Flipper::Actor.new("visitor-42")
+        replacement = Flipper::Actor.new("card-9", previous_flipper_ids: ["visitor-42", "card-7"])
+        expect(subject.enabled?(replacement)).to be(true)
+      end
+
+      it 'keeps the roster as the identifiers presented at the time' do
+        subject.enable_actor visitor_with_card
+        subject.enable_actor visitor_registered
+        expect(subject.actors_value).to eq(Set["card-7", "visitor-42"])
+      end
+
+      it 'records duplicate submissions only once' do
+        subject.enable_actor visitor_with_card
+        subject.enable_actor visitor_with_card
+        expect(subject.actors_value).to eq(Set["card-7"])
+      end
+
+      it 'records only the current identifier when enabling' do
+        subject.enable_actor visitor_registered
+        expect(subject.actors_value).to eq(Set["visitor-42"])
+      end
+
+      it 'reads the feature once no matter how many identifiers the actor has' do
+        feature = described_class.new(
+          :search,
+          Flipper::Adapters::OperationLogger.new(Flipper::Adapters::Memory.new)
+        )
+        feature.enable_actor visitor_with_card
+        feature.adapter.reset
+
+        feature.enabled?(visitor_registered)
+        expect(feature.adapter.count(:get)).to be(1)
+      end
+
+      it 'only reads the checked feature even when many features exist' do
+        logged = Flipper::Adapters::OperationLogger.new(Flipper::Adapters::Memory.new)
+        100.times do |i|
+          described_class.new(:"feature_#{i}", logged).enable_actor(Flipper::Actor.new("User;#{i}"))
+        end
+        feature = described_class.new(:search, logged)
+        feature.enable_actor visitor_with_card
+        logged.reset
+
+        feature.enabled?(visitor_registered)
+        expect(logged.count(:get)).to be(1)
+        expect(logged.count(:get_multi)).to be(0)
+        expect(logged.count(:get_all)).to be(0)
+      end
+    end
+  end
+
+  describe '#disable_actor' do
+    let(:visitor_with_card) { Flipper::Actor.new("card-7") }
+    let(:visitor_registered) { Flipper::Actor.new("visitor-42", previous_flipper_ids: ["card-7"]) }
+
+    it 'removes a single identifier actor exactly like before' do
+      subject.enable_actor visitor_with_card
+      subject.disable_actor visitor_with_card
+      expect(subject.actors_value).to eq(Set.new)
+      expect(subject.enabled?(visitor_with_card)).to be(false)
+    end
+
+    it 'withdraws every identifier the actor may have used' do
+      subject.enable_actor visitor_with_card
+      subject.enable_actor Flipper::Actor.new("visitor-42")
+
+      subject.disable_actor visitor_registered
+
+      expect(subject.actors_value).to eq(Set.new)
+      expect(subject.enabled?(visitor_registered)).to be(false)
+      expect(subject.enabled?(visitor_with_card)).to be(false)
+    end
+
+    it 'withdraws only from the single feature' do
+      other_feature = described_class.new(:other, adapter)
+      subject.enable_actor visitor_with_card
+      other_feature.enable_actor visitor_with_card
+
+      subject.disable_actor visitor_registered
+
+      expect(subject.enabled?(visitor_registered)).to be(false)
+      expect(other_feature.enabled?(visitor_registered)).to be(true)
+      expect(other_feature.actors_value).to eq(Set["card-7"])
+    end
+
+    it 'leaves other actors on the feature alone' do
+      subject.enable_actor visitor_with_card
+      subject.enable_actor Flipper::Actor.new("User;9")
+
+      subject.disable_actor visitor_registered
+
+      expect(subject.actors_value).to eq(Set["User;9"])
+    end
   end
 
   describe '#to_s' do

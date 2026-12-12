@@ -90,6 +90,74 @@ Flipper.enable_group :search, :admin
 Flipper.enable_percentage_of_actors :search, 2
 ```
 
+### Actors known by several identifiers
+
+Enablement is recorded against the identifier an actor presents at the time,
+so an actor whose identifier changes — say an on-site card number that is
+later replaced by a formally registered one — would normally look like a
+stranger. Declare the identifiers an actor was previously known by and the
+history travels with the actor:
+
+```ruby
+# Enabled while the visitor only had an on-site card number.
+Flipper.enable_actor :guided_tour, Flipper::Actor.new("card-7")
+
+# The same visitor, now formally registered. Consent recorded under the
+# old number still counts, and the records keep the identifier that was
+# presented at the time.
+visitor = Flipper::Actor.new("visitor-42", previous_flipper_ids: ["card-7"])
+Flipper.enabled? :guided_tour, visitor #=> true
+
+# Assigning a new identifier remembers the outgoing one automatically.
+visitor.flipper_id = "card-9"
+visitor.previous_flipper_ids #=> ["card-7", "visitor-42"]
+
+# A plain identifier switch without history is still a different actor,
+# and anyone else presenting the same number is still the same actor.
+Flipper.enabled? :guided_tour, Flipper::Actor.new("visitor-42") #=> false
+Flipper.enabled? :guided_tour, Flipper::Actor.new("card-7") #=> true
+
+# Withdrawing covers every identifier the actor may have used, but only
+# for that one feature.
+Flipper.disable_actor :guided_tour, visitor
+```
+
+Models can expose the same history by overriding `previous_flipper_ids`
+(it defaults to `[]` when you include `Flipper::Identifier`). Enabling
+still records only the actor's current identifier, and checking a feature
+still reads it once no matter how many identifiers the actor has.
+
+For the festival guide workflow, `Flipper::GuideTour` adds the registration
+and card-lifecycle bookkeeping needed to reconcile old cards, formal visitor
+numbers, replacement cards, duplicate submissions, reused short numbers, and
+withdrawal from one session:
+
+```ruby
+book = Flipper::GuideTour::RegistrationBook.new
+book.register(submission_id: "signup-1", visitor_id: "visitor-42",
+              identifier: "card-7", kind: :onsite_card)
+book.register(submission_id: "signup-2", visitor_id: "visitor-42",
+              identifier: "visitor-42", kind: :formal_number)
+book.replace_card(visitor_id: "visitor-42", old_value: "card-7",
+                  new_value: "card-9")
+
+reconciler = Flipper::GuideTour::Reconciler.new(Flipper.new(adapter), book)
+report = reconciler.reconcile(
+  visitor_ids: ["visitor-42"],
+  session_ids: ["tour-matinee", "tour-evening"]
+)
+
+report.affected_session_ids
+report.incidents # explains card-7's historical and current owners
+reconciler.withdraw("tour-matinee", "visitor-42") # one feature/session only
+```
+
+Each requested session is read once through its normal actor gate values;
+visitors are matched against that snapshot in memory, so the read count is
+bounded by relevant sessions rather than by all activities or visitors.
+See `examples/guide_tour_identity_reconciliation.rb` and
+`spec/flipper/guide_tour_reconciler_spec.rb` for the end-to-end scenario.
+
 Read more about [getting started with Flipper](https://flippercloud.io/docs?utm_source=oss&utm_medium=readme&utm_campaign=getting_started) and [enabling features](https://flippercloud.io/docs/features?utm_source=oss&utm_medium=readme&utm_campaign=enabling_features).
 
 ## Named Instances
